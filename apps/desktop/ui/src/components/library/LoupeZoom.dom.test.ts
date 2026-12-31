@@ -253,7 +253,7 @@ describe('zoom control and shortcut', () => {
 
   it('shows the control only in the loupe, and Z and the buttons share the state', async () => {
     render(AppShell, { modules: app.modules, layout: app.layout, library: app.library, registry: app.registry, toasts });
-    const cell = await screen.findByRole('button', { name: 'photo-1.jpg' });
+    const cell = await within(await screen.findByTestId('library-grid')).findByRole('button', { name: 'photo-1.jpg' });
     expect(screen.queryByRole('group', { name: 'Loupe zoom' })).toBeNull();
     await press('z');
     expect(app.modules.loupeZoom.zoomed).toBe(false);
@@ -272,7 +272,7 @@ describe('zoom control and shortcut', () => {
 
   it('goes back to fit and the middle when the loupe closes', async () => {
     render(AppShell, { modules: app.modules, layout: app.layout, library: app.library, registry: app.registry, toasts });
-    const cell = await screen.findByRole('button', { name: 'photo-1.jpg' });
+    const cell = await within(await screen.findByTestId('library-grid')).findByRole('button', { name: 'photo-1.jpg' });
     const zoom = app.modules.loupeZoom;
     await fireEvent.dblClick(cell);
     zoom.zoom({ x: 0.1, y: 0.2 });
