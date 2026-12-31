@@ -78,12 +78,48 @@ export interface FrameTransport {
 /** Opens a preview session for a photo (decode + GPU upload in the shell). */
 export function openPreview(
   photoId: number,
-  options: { maxLongEdge?: number; displaySpace?: DisplaySpace } = {},
+  options: {
+    maxLongEdge?: number;
+    displaySpace?: DisplaySpace;
+    /** Keeps the full-resolution source, for `renderRegion`. */
+    keepOriginal?: boolean;
+  } = {},
 ): Promise<SessionInfo> {
   return invoke<SessionInfo>('preview_open', {
     photoId,
     maxLongEdge: options.maxLongEdge ?? null,
     displaySpace: options.displaySpace ?? null,
+    ...(options.keepOriginal === undefined ? {} : { keepOriginal: options.keepOriginal }),
+  });
+}
+
+/** A wanted region of the full-resolution develop result. */
+export interface RegionRequest {
+  /** Center in `0..=1` of the develop result. */
+  readonly centerX: number;
+  readonly centerY: number;
+  /** Size in result pixels (whole numbers, at least 1). */
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Requests a region of the full-resolution develop result. The body is read by
+ * `parseRegionFrame`. The shell limits the size and moves the region inside the
+ * result. Rejects with a `CommandError`.
+ */
+export function renderRegion(
+  session: number,
+  settings: DevelopSettingsJson,
+  region: RegionRequest,
+): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>('preview_render_region', {
+    session,
+    settings,
+    centerX: region.centerX,
+    centerY: region.centerY,
+    width: region.width,
+    height: region.height,
   });
 }
 

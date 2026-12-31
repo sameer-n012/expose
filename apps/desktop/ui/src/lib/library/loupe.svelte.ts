@@ -28,7 +28,7 @@ export interface LoupeApi {
 
 const REAL_API: LoupeApi = {
   getSettings: getDevelopSettings,
-  openPreview: (photoId) => openPreview(photoId),
+  openPreview: (photoId) => openPreview(photoId, { keepOriginal: true }),
   closePreview,
 };
 

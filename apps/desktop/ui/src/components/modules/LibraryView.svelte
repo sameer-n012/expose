@@ -9,7 +9,7 @@
 <script lang="ts">
   import { formatCaptureTime } from '../../lib/library/dateFormat';
   import type { LibraryStore } from '../../lib/stores/library.svelte';
-  import { canOpenLoupe, openLoupeAt, openLoupeOnSelection } from '../../lib/library/libraryNavigation';
+  import { canOpenLoupe, loupeShows, openLoupeAt, openLoupeOnSelection } from '../../lib/library/libraryNavigation';
   import type { LibraryViewMode, ModuleStore } from '../../lib/stores/modules.svelte';
   import LibraryGrid from '../library/LibraryGrid.svelte';
   import LibraryToolbar from '../library/LibraryToolbar.svelte';
@@ -31,6 +31,13 @@
 
   $effect(() => {
     void library.init();
+  });
+
+  // The loupe closed (grid or another module): the next one starts in fit.
+  $effect(() => {
+    if (!loupeShows(modules)) {
+      modules.loupeZoom.reset();
+    }
   });
 
   function setMode(mode: LibraryViewMode): void {
@@ -58,6 +65,7 @@
       mode={modules.libraryView}
       canOpenLoupe={canOpenLoupe(library)}
       onmode={setMode}
+      zoom={modules.loupeZoom}
     />
     {#if modules.libraryView === 'grid'}
       <LibraryGrid {library} onopen={(index) => openLoupeAt(modules, library, index)} />
@@ -67,7 +75,7 @@
           <div class="empty">No photo</div>
         {:else}
           <div class="photo">
-            <LoupeImage photo={loupePhoto} />
+            <LoupeImage photo={loupePhoto} zoom={modules.loupeZoom} />
           </div>
           <div class="caption">
             <span>{loupePhoto.fileName}</span>

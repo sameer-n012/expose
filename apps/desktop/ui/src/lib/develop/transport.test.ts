@@ -9,6 +9,7 @@ import {
   ipcTransport,
   openPreview,
   previewSchemeBase,
+  renderRegion,
   schemeErrorKind,
   schemeTransport,
   selectTransport,
@@ -70,6 +71,26 @@ describe('commands', () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     await closePreview(1);
     expect(invoke).toHaveBeenCalledWith('preview_close', { session: 1 });
+  });
+
+  it('sends keepOriginal only when set, and the region arguments', async () => {
+    vi.mocked(invoke).mockResolvedValue({ session: 1, width: 4, height: 3 });
+    await openPreview(7, { keepOriginal: true });
+    expect(invoke).toHaveBeenLastCalledWith('preview_open', {
+      photoId: 7,
+      maxLongEdge: null,
+      displaySpace: null,
+      keepOriginal: true,
+    });
+    await renderRegion(1, { version: 1 }, { centerX: 0.25, centerY: 1, width: 600, height: 450 });
+    expect(invoke).toHaveBeenLastCalledWith('preview_render_region', {
+      session: 1,
+      settings: { version: 1 },
+      centerX: 0.25,
+      centerY: 1,
+      width: 600,
+      height: 450,
+    });
   });
 
   it('the white balance sample and automatic tone send the session and settings', async () => {

@@ -7,6 +7,7 @@
  * resources, open documents). `mounted` tells the view host which modules
  * to render.
  */
+import { LoupeZoomStore } from '../library/loupeZoomStore.svelte';
 import { MODULE_IDS, type ModuleId } from '../modules';
 
 /** View modes of the Library module. */
@@ -17,6 +18,8 @@ export class ModuleStore {
   active = $state<ModuleId>('library');
   /** The view mode of the Library module. */
   libraryView = $state<LibraryViewMode>('grid');
+  /** The zoom of the Library loupe. */
+  readonly loupeZoom = new LoupeZoomStore();
   /** Modules that the user opened at least once. These stay mounted. */
   #mounted = $state<Record<ModuleId, boolean>>({ library: false, develop: false, editor: false });
 
