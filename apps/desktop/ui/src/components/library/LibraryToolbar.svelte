@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import type { ColorLabel, Flag, SortField } from '../../lib/catalog';
+  import type { LoupeZoomStore } from '../../lib/library/loupeZoomStore.svelte';
   import type { LibraryStore } from '../../lib/stores/library.svelte';
   import type { LibraryViewMode } from '../../lib/stores/modules.svelte';
 
@@ -19,9 +20,11 @@
     onexport?: (() => void) | undefined;
     /** Opens the focused photo in the Editor. Without it, the button is not shown. */
     onedit?: (() => void) | undefined;
+    /** The loupe zoom. The control shows only in the loupe. */
+    zoom?: LoupeZoomStore | undefined;
   }
 
-  let { library, mode, canOpenLoupe, onmode, onexport, onedit }: Props = $props();
+  let { library, mode, canOpenLoupe, onmode, onexport, onedit, zoom }: Props = $props();
 
   let search = $state('');
 
@@ -186,6 +189,16 @@
   <span class="status" aria-live="polite">
     {library.total} photos{library.selection.ids.size > 0 ? `, ${library.selection.ids.size} selected` : ''}
   </span>
+  {#if mode === 'loupe' && zoom !== undefined}
+    <div class="modes" role="group" aria-label="Loupe zoom">
+      <button type="button" class="mode" aria-pressed={!zoom.zoomed} title="Fit (Z)" onclick={() => zoom.fit()}>
+        Fit
+      </button>
+      <button type="button" class="mode" aria-pressed={zoom.zoomed} title="1:1 (Z)" onclick={() => zoom.zoom()}>
+        1:1
+      </button>
+    </div>
+  {/if}
   <div class="modes" role="group" aria-label="View mode">
     <button
       type="button"

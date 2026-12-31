@@ -16,6 +16,7 @@ import type { LibraryCommands } from './libraryActions';
 export const NAV_ACTION = {
   openLoupe: 'library.loupe.open',
   closeLoupe: 'library.loupe.close',
+  toggleZoom: 'library.loupe.zoom',
 } as const;
 
 /** True if the loupe can open: the view has photos and one has the focus. */
@@ -90,6 +91,17 @@ export function libraryNavigationActions(modules: ModuleStore, library: LibraryS
       scope: 'library',
       defaultBinding: 'Escape',
       run: () => closeLoupe(modules),
+    },
+    {
+      id: NAV_ACTION.toggleZoom,
+      label: 'Library: loupe fit or 1:1',
+      scope: 'library',
+      defaultBinding: 'Z',
+      run: () => {
+        if (loupeShows(modules)) {
+          modules.loupeZoom.toggle();
+        }
+      },
     },
   ];
 }
