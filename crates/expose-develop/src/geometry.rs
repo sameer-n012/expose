@@ -56,7 +56,7 @@
 //! [`rect_is_inside`].
 
 use expose_core::CoreError;
-use expose_core::buffer::{Rgba, WorkingImage};
+use expose_core::buffer::{Rect, Rgba, WorkingImage};
 use expose_core::develop::{Crop, NormalizedRect};
 
 use crate::error::{DevelopError, DevelopResult};
@@ -206,34 +206,72 @@ impl Geometry {
     ///   source size of this geometry.
     /// - [`DevelopError::Core`] when the output buffer cannot be made.
     pub fn apply_cpu(&self, image: &WorkingImage) -> DevelopResult<WorkingImage> {
+        self.apply_region_cpu(
+            image,
+            Rect::from_size(self.output_width, self.output_height),
+        )
+    }
+
+    /// Applies the geometry to `image` on the CPU, but only for the output
+    /// pixels in `region` (in output pixels). `image` is the full source.
+    ///
+    /// The result has the size of `region`. It is bit-exact with the same
+    /// area of [`Self::apply_cpu`]. The cost depends on the region size, not
+    /// on the source size.
+    ///
+    /// # Errors
+    ///
+    /// - [`DevelopError::SizeMismatch`] when the image size is not the
+    ///   source size of this geometry.
+    /// - [`DevelopError::Core`] with [`CoreError::InvalidRect`] when
+    ///   `region` is empty or not fully inside [`Self::output_size`].
+    pub fn apply_region_cpu(
+        &self,
+        image: &WorkingImage,
+        region: Rect,
+    ) -> DevelopResult<WorkingImage> {
         if image.width() != self.source_width || image.height() != self.source_height {
             return Err(DevelopError::SizeMismatch {
                 expected: self.source_size(),
                 actual: (image.width(), image.height()),
             });
         }
+        let output = Rect::from_size(self.output_width, self.output_height);
+        if region.is_empty() || !output.contains_rect(&region) {
+            return Err(CoreError::InvalidRect {
+                x: region.x,
+                y: region.y,
+                width: region.width,
+                height: region.height,
+            }
+            .into());
+        }
         let pixels = if self.rotated {
-            self.resample(image)
+            self.resample(image, region)
         } else {
-            self.copy_exact(image)
+            self.copy_exact(image, region)
         };
         Ok(WorkingImage::from_pixels(
-            self.output_width,
-            self.output_height,
+            region.width,
+            region.height,
             pixels,
         )?)
     }
 
-    /// Integer-aligned copy for `angle == 0` (crop and flip only).
-    fn copy_exact(&self, image: &WorkingImage) -> Vec<Rgba> {
+    /// Integer-aligned copy for `angle == 0` (crop and flip only). `region`
+    /// must be inside the output.
+    fn copy_exact(&self, image: &WorkingImage, region: Rect) -> Vec<Rgba> {
         let src = image.pixels();
         let sw = self.source_width as usize;
         let sh = self.source_height as usize;
-        let (ow, oh) = (self.output_width as usize, self.output_height as usize);
-        let (x0, y0) = (self.origin_x as usize, self.origin_y as usize);
+        let (ow, oh) = (region.width as usize, region.height as usize);
+        // The region origin in frame pixels.
+        let x0 = self.origin_x as usize + region.x as usize;
+        let y0 = self.origin_y as usize + region.y as usize;
         let mut out = Vec::with_capacity(ow * oh);
         for y in 0..oh {
-            // `y0 + y < sh` because `y0 + oh <= sh` (see `span`).
+            // `y0 + y < sh`: the region is inside the output, and the output
+            // is inside the frame (see `span`).
             let fy = y0 + y;
             let sy = if self.flip_vertical { sh - 1 - fy } else { fy };
             let row = &src[sy * sw..(sy + 1) * sw];
@@ -246,16 +284,18 @@ impl Geometry {
         out
     }
 
-    /// Catmull-Rom resampling for `angle != 0`.
-    fn resample(&self, image: &WorkingImage) -> Vec<Rgba> {
+    /// Catmull-Rom resampling for `angle != 0`. `region` must be inside the
+    /// output. The positions use the absolute output indices, so the result
+    /// does not depend on the region origin.
+    fn resample(&self, image: &WorkingImage, region: Rect) -> Vec<Rgba> {
         #[allow(
             clippy::cast_precision_loss,
             reason = "image sizes are below 2^24 pixels per side"
         )]
         let (w, h) = (self.source_width as f32, self.source_height as f32);
-        let mut out = Vec::with_capacity(self.output_width as usize * self.output_height as usize);
-        for y in 0..self.output_height {
-            for x in 0..self.output_width {
+        let mut out = Vec::with_capacity(region.width as usize * region.height as usize);
+        for y in region.y..region.y + region.height {
+            for x in region.x..region.x + region.width {
                 let (sx, sy) = self.source_position(x, y);
                 if !(0.0..=w).contains(&sx) || !(0.0..=h).contains(&sy) {
                     out.push(TRANSPARENT);
@@ -473,7 +513,6 @@ pub fn rect_is_inside(
 )]
 mod tests {
     use super::*;
-    use expose_core::buffer::Rect;
 
     fn crop_with(rect: NormalizedRect, angle: f32, fh: bool, fv: bool) -> Crop {
         Crop {
@@ -710,6 +749,84 @@ mod tests {
             for c in 0..4 {
                 assert!((p[c] - expected[c]).abs() < 1e-6, "{angle}: {p:?}");
             }
+        }
+    }
+
+    #[test]
+    fn region_is_bit_exact_with_the_full_result() {
+        let (w, h) = (41, 29);
+        let img = pattern(w, h);
+        let part = NormalizedRect {
+            left: 0.2,
+            top: 0.15,
+            width: 0.6,
+            height: 0.7,
+        };
+        let full = NormalizedRect::FULL;
+        for (rect, angle, fh, fv) in [
+            (full, 0.0, false, false),
+            (part, 0.0, false, false),
+            (full, 0.0, true, false),
+            (full, 0.0, false, true),
+            (full, 0.0, true, true),
+            (full, 9.0, false, false),
+            (part, -7.5, true, true),
+        ] {
+            let g = Geometry::new(&crop_with(rect, angle, fh, fv), w, h).unwrap();
+            let expected = g.apply_cpu(&img).unwrap();
+            let (ow, oh) = g.output_size();
+            let (rw, rh) = (7, 5);
+            for region in [
+                Rect::new(0, 0, rw, rh),
+                Rect::new(ow - rw, 0, rw, rh),
+                Rect::new(0, oh - rh, rw, rh),
+                Rect::new(ow - rw, oh - rh, rw, rh),
+                Rect::new(8, 6, rw, rh),
+                Rect::new(ow - 1, oh - 1, 1, 1),
+                Rect::from_size(ow, oh),
+            ] {
+                let out = g.apply_region_cpu(&img, region).unwrap();
+                assert_eq!((out.width(), out.height()), (region.width, region.height));
+                assert_eq!(
+                    bits(&out),
+                    bits(&expected.crop(region).unwrap()),
+                    "{region:?}, angle {angle}, flips {fh} {fv}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn region_outside_the_output_is_an_error() {
+        let img = pattern(10, 8);
+        let half = NormalizedRect {
+            left: 0.0,
+            top: 0.0,
+            width: 0.5,
+            height: 0.5,
+        };
+        for angle in [0.0, 5.0] {
+            let g = Geometry::new(&crop_with(half, angle, false, false), 10, 8).unwrap();
+            assert_eq!(g.output_size(), (5, 4));
+            for region in [
+                // Inside the source, but outside the output.
+                Rect::new(1, 0, 5, 4),
+                Rect::new(0, 1, 5, 4),
+                Rect::new(0, 0, 0, 4),
+                Rect::new(u32::MAX, 0, 2, 2),
+            ] {
+                assert!(
+                    matches!(
+                        g.apply_region_cpu(&img, region),
+                        Err(DevelopError::Core(CoreError::InvalidRect { .. }))
+                    ),
+                    "{region:?}"
+                );
+            }
+            assert!(matches!(
+                g.apply_region_cpu(&pattern(8, 10), Rect::new(0, 0, 1, 1)),
+                Err(DevelopError::SizeMismatch { .. })
+            ));
         }
     }
 

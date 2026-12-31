@@ -65,6 +65,17 @@ use crate::error::{DevelopError, DevelopResult};
 /// GPU kernel can keep the weights in a fixed-size uniform array.
 pub const MAX_TAPS: usize = 16;
 
+/// The largest distance in pixels, on each axis, from an output pixel to an
+/// input pixel that has an effect on it. It is the largest blur half-width
+/// (`MAX_TAPS - 1`) plus 1 for the gradient of the edge mask.
+///
+/// To sharpen only a part of an image, add this margin on each side of the
+/// part (limited to the image), and cut it off after the stage.
+pub const SHARPEN_MARGIN: u32 = 16;
+
+// The blur half-width is `MAX_TAPS - 1`, and the gradient adds 1.
+const _: () = assert!(SHARPEN_MARGIN as usize == MAX_TAPS);
+
 /// Smallest blur sigma (in output pixels) that has a visible effect. A
 /// smaller sigma makes the stage a no-op.
 pub const MIN_SIGMA: f32 = 0.25;
