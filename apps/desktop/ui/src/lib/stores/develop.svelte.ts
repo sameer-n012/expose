@@ -10,6 +10,10 @@
  *   after a quiet time (`SAVE_DELAY_MS`), and at once on `flush`.
  * - `flush` runs when the photo changes, when the module changes, and when
  *   the view is destroyed. Saves run one after the other.
+ * - Each edit adds a named step to the history of the photo (see
+ *   `develop/history.svelte.ts`). The changes of one crop tool session are one
+ *   step, which `commitCrop` adds. Undo, redo, and jump save like an edit, but
+ *   they add no step.
  * - A late answer for an old photo is dropped (generation counter).
  * - The neutral picker and automatic tone ask the shell for values. An answer
  *   is applied to the settings of its arrival time, in one edit. It is dropped
@@ -35,6 +39,22 @@ import type { NormalizedRect } from '../develop/cropGeometry';
 import { nextOverlay, type CropOverlayKind } from '../develop/cropView';
 import { identityCurve, type CurveChannel, type CurvePoint } from '../develop/curve';
 import type { Histogram } from '../develop/histogram';
+import {
+  cropFieldOf,
+  DevelopHistories,
+  withCropField,
+  type Clock,
+  type CropField,
+  type DevelopHistory,
+} from '../develop/history.svelte';
+import {
+  curveLabel,
+  resetCurveLabel,
+  sharpenLabel,
+  SLIDER_LABELS,
+  sliderLabel,
+  whiteBalanceLabel,
+} from '../develop/historyLabels';
 import { isAtDefaults, resetEverything } from '../develop/resetAll';
 import {
   effectiveWhiteBalance,
@@ -48,6 +68,7 @@ import {
   resetSharpening,
   resetSlider,
   sameDocument,
+  sharpeningOf,
   withSharpening,
   withSlider,
   withWhiteBalanceMode,
@@ -102,6 +123,16 @@ export interface DevelopStoreOptions {
   readonly toasts: ToastStore;
   readonly api?: DevelopApi;
   readonly saveDelayMs?: number;
+  /** The clock of the history merge (milliseconds). Tests replace it. */
+  readonly now?: Clock;
+}
+
+/** What the History panel shows. */
+export interface HistoryView {
+  /** The labels of the steps. */
+  readonly steps: readonly string[];
+  /** 0 is the start state; `n` is the state after step `n`. */
+  readonly cursor: number;
 }
 
 /** What the Develop view shows. */
@@ -156,9 +187,15 @@ export class DevelopStore {
    * The `crop` field when the crop tool started (for Cancel). `present` is
    * false when the document had no `crop` field.
    */
-  #cropOnEnter: { readonly present: boolean; readonly value: unknown } | null = null;
+  #cropOnEnter: CropField | null = null;
+  /** The history mark of the crop tool start (see `cancelCrop`). */
+  #cropMark = 0;
+  readonly #histories: DevelopHistories;
+  /** The history of the photo, or null without loaded settings. */
+  #history = $state.raw<DevelopHistory | null>(null);
 
   constructor(options: DevelopStoreOptions) {
+    this.#histories = new DevelopHistories(options.now ?? (() => performance.now()));
     this.#library = options.library;
     this.#modules = options.modules;
     this.#toasts = options.toasts;
@@ -195,6 +232,7 @@ export class DevelopStore {
     this.#closeSession();
     this.photoId = photoId;
     this.settings = null;
+    this.#history = null;
     this.loadError = null;
     if (photoId === null) {
       this.status = 'empty';
@@ -204,7 +242,12 @@ export class DevelopStore {
     this.status = 'loading';
     const [settings, session] = await Promise.allSettled([
       // `async` wrappers: a synchronous throw of an API call becomes a rejection.
-      (async () => this.#api.getSettings(photoId))(),
+      (async () => {
+        // A quick return to a photo must not load the settings from before
+        // its last save. `flushed` never rejects (`#save` shows the error).
+        await flushed;
+        return this.#api.getSettings(photoId);
+      })(),
       (async () => this.#api.openPreview(photoId))(),
     ]);
     if (generation !== this.#generation) {
@@ -222,6 +265,7 @@ export class DevelopStore {
       return;
     }
     this.settings = settings.value;
+    this.#history = this.#histories.open(photoId, settings.value);
     if (session.status === 'fulfilled') {
       this.session = session.value;
     } else {
@@ -241,7 +285,7 @@ export class DevelopStore {
     }
     const range = key === 'temperature' || key === 'tint' || key === 'exposure' ? RANGES[key] : RANGES.tone;
     const clamped = Math.min(range.max, Math.max(range.min, value));
-    this.#edit(withSlider(current, key, clamped, this.#asShot));
+    this.#edit(withSlider(current, key, clamped, this.#asShot), sliderLabel(key, clamped), `slider:${key}`);
   }
 
   /** The white balance that applies to the image, or null without settings. */
@@ -256,14 +300,14 @@ export class DevelopStore {
   /** Sets the white balance mode: as shot, custom, or a preset. */
   setWhiteBalanceMode(mode: 'as_shot' | 'custom' | PresetName): void {
     if (this.settings !== null) {
-      this.#edit(withWhiteBalanceMode(this.settings, mode, this.#asShot));
+      this.#edit(withWhiteBalanceMode(this.settings, mode, this.#asShot), whiteBalanceLabel(mode), null);
     }
   }
 
   /** Sets one slider to its identity value (white balance: as shot). */
   resetSlider(key: SliderKey): void {
     if (this.settings !== null) {
-      this.#edit(resetSlider(this.settings, key, this.#asShot));
+      this.#edit(resetSlider(this.settings, key, this.#asShot), `Reset ${SLIDER_LABELS[key]}`, null);
     }
   }
 
@@ -322,7 +366,7 @@ export class DevelopStore {
     if (request !== this.#pickRequest || current === null) {
       return;
     }
-    this.#edit(withCustomValues(current, sample));
+    this.#edit(withCustomValues(current, sample), 'White balance: picked', null);
     this.cancelWbPicker();
     if (sample.clamped) {
       this.#toasts.info('The picked color is not near neutral.');
@@ -341,7 +385,7 @@ export class DevelopStore {
     try {
       const auto = await this.#api.autoTone(session.session, settings);
       if (request === this.#autoRequest && this.settings !== null) {
-        this.#edit(withAutoTone(this.settings, auto));
+        this.#edit(withAutoTone(this.settings, auto), 'Auto tone', null);
       }
     } catch (error: unknown) {
       if (request === this.#autoRequest) {
@@ -358,13 +402,15 @@ export class DevelopStore {
   /** Sets the points of one tone curve channel. */
   setCurve(channel: CurveChannel, points: readonly CurvePoint[]): void {
     if (this.settings !== null) {
-      this.#edit(withCurve(this.settings, channel, points));
+      this.#edit(withCurve(this.settings, channel, points), curveLabel(channel), `curve:${channel}`);
     }
   }
 
   /** Sets one tone curve channel to the identity curve. */
   resetCurve(channel: CurveChannel): void {
-    this.setCurve(channel, identityCurve());
+    if (this.settings !== null) {
+      this.#edit(withCurve(this.settings, channel, identityCurve()), resetCurveLabel(channel), null);
+    }
   }
 
   /** Sets one sharpening value (clamped to its range). */
@@ -373,27 +419,28 @@ export class DevelopStore {
       return;
     }
     const range = SHARPEN_RANGES[key];
-    this.#edit(withSharpening(this.settings, key, Math.min(range.max, Math.max(range.min, value))));
+    const next = withSharpening(this.settings, key, Math.min(range.max, Math.max(range.min, value)));
+    this.#edit(next, sharpenLabel(key, sharpeningOf(next)[key]), `sharpen:${key}`);
   }
 
   /** Sets one sharpening value to its default. */
   resetSharpenKey(key: SharpenKey): void {
     if (this.settings !== null) {
-      this.#edit(resetSharpenKey(this.settings, key));
+      this.#edit(resetSharpenKey(this.settings, key), `Reset sharpening ${key}`, null);
     }
   }
 
   /** Sets all four sharpening values to their defaults. */
   resetSharpening(): void {
     if (this.settings !== null) {
-      this.#edit(resetSharpening(this.settings));
+      this.#edit(resetSharpening(this.settings), 'Reset sharpening', null);
     }
   }
 
   /** Sets all Basic panel values to identity. */
   resetBasic(): void {
     if (this.settings !== null) {
-      this.#edit(resetBasic(this.settings));
+      this.#edit(resetBasic(this.settings), 'Reset Basic', null);
     }
   }
 
@@ -405,7 +452,8 @@ export class DevelopStore {
    */
   resetAll(): void {
     if (this.settings !== null) {
-      this.#edit(resetEverything(this.settings));
+      // In the crop tool too, this is its own step, with the reset crop.
+      this.#edit(resetEverything(this.settings), 'Reset all', null, true);
     }
   }
 
@@ -438,15 +486,38 @@ export class DevelopStore {
     if (this.settings === null || this.frameSize === null) {
       return false;
     }
-    const present = 'crop' in this.settings;
-    this.#cropOnEnter = { present, value: this.settings['crop'] };
+    this.#cropOnEnter = cropFieldOf(this.settings);
+    this.#cropMark = this.#history?.mark() ?? 0;
     this.cancelWbPicker();
     this.cropActive = true;
     return true;
   }
 
-  /** Ends the crop tool and keeps the crop (Done, Enter). The edits save as usual. */
+  /**
+   * Ends the crop tool and keeps the crop (Done, Enter). The edits save as
+   * usual. The crop changes of the session become one history step.
+   */
   commitCrop(): void {
+    const history = this.#history;
+    if (history !== null && this.#cropPending) {
+      // `#cropPending` is true only with settings.
+      history.record(this.settings as DevelopDocument, 'Crop', null);
+    }
+    if (this.cropActive) {
+      history?.endMerge();
+    }
+    this.#closeCrop();
+  }
+
+  /** True when the crop tool has a crop change that the history does not have yet. */
+  get #cropPending(): boolean {
+    if (!this.cropActive || this.settings === null || this.#history === null) {
+      return false;
+    }
+    return JSON.stringify(cropOf(this.settings)) !== JSON.stringify(cropOf(this.#history.current));
+  }
+
+  #closeCrop(): void {
     this.cropActive = false;
     this.straightening = false;
     this.#clearAngleKey();
@@ -482,22 +553,22 @@ export class DevelopStore {
     this.angleKeying = false;
   }
 
-  /** Ends the crop tool and restores the crop of the start (Cancel, Escape). */
+  /**
+   * Ends the crop tool and restores the crop of the start (Cancel, Escape).
+   * It adds no history step. Other edits of the session stay, with their
+   * steps; only the crop change goes out of them.
+   */
   cancelCrop(): void {
     const saved = this.#cropOnEnter;
     const current = this.settings;
-    this.commitCrop();
+    this.#closeCrop();
     if (saved === null || current === null) {
       return;
     }
-    if (saved.present) {
-      this.#edit({ ...current, crop: saved.value });
-    } else {
-      // The document had no `crop` field: remove it again, so the saved
-      // document is equal to the old one.
-      const { crop: _removed, ...rest } = current;
-      this.#edit(rest as DevelopDocument);
-    }
+    this.#history?.replaceCrop(this.#cropMark, saved);
+    // A document without a `crop` field gets none again, so the saved
+    // document is equal to the old one.
+    this.#apply(withCropField(current, saved));
   }
 
   /** Starts the crop tool, or ends it and keeps the crop (the `R` key). */
@@ -511,7 +582,8 @@ export class DevelopStore {
 
   /** Sets the straighten angle. The crop rect follows (see `setCropAngle` in `crop.ts`). */
   setCropAngle(angle: number): void {
-    this.#editCrop((crop, size) => setCropAngle(crop, size, angle));
+    // Outside the crop tool, the moves of the angle slider merge into one step.
+    this.#editCrop((crop, size) => setCropAngle(crop, size, angle), 'crop:angle');
   }
 
   /** Sets the aspect constraint. */
@@ -536,7 +608,7 @@ export class DevelopStore {
 
   /** Sets the crop rect. It is fitted into the rotated image. */
   setCropRect(rect: NormalizedRect): void {
-    this.#editCrop((crop, size) => setCropRect(crop, size, rect));
+    this.#editCrop((crop, size) => setCropRect(crop, size, rect), 'crop:rect');
   }
 
   /** Sets the crop to its defaults. */
@@ -549,13 +621,61 @@ export class DevelopStore {
     this.cropOverlay = nextOverlay(this.cropOverlay);
   }
 
-  #editCrop(change: (crop: CropSettings, size: FrameSize) => CropSettings): void {
+  #editCrop(change: (crop: CropSettings, size: FrameSize) => CropSettings, mergeKey: string | null = null): void {
     const settings = this.settings;
     const size = this.frameSize;
     if (settings === null || size === null) {
       return;
     }
-    this.#edit(withCrop(settings, change(cropOf(settings), size)));
+    const next = withCrop(settings, change(cropOf(settings), size));
+    if (this.cropActive) {
+      // `commitCrop` adds the step for the whole session.
+      this.#apply(next);
+    } else {
+      this.#edit(next, 'Crop', mergeKey, true);
+    }
+  }
+
+  /** The steps and the cursor of the photo, or null without loaded settings. */
+  get history(): HistoryView | null {
+    const history = this.#history;
+    return history === null ? null : { steps: history.steps.map((step) => step.label), cursor: history.cursor };
+  }
+
+  get canUndo(): boolean {
+    return this.#history !== null && (this.#history.canUndo || this.#cropPending);
+  }
+
+  get canRedo(): boolean {
+    // A pending crop change becomes a new step, which removes the redo steps.
+    return this.#history !== null && this.#history.canRedo && !this.#cropPending;
+  }
+
+  undo(): void {
+    this.#travel((history) => history.undo());
+  }
+
+  redo(): void {
+    this.#travel((history) => history.redo());
+  }
+
+  /** Goes to the state at `index` (0 = start, `n` = after step `n`). */
+  historyJump(index: number): void {
+    this.#travel((history) => history.jump(index));
+  }
+
+  /** Ends the crop tool (the crop stays) and the picker, then moves in the history. */
+  #travel(move: (history: DevelopHistory) => DevelopDocument | null): void {
+    const history = this.#history;
+    if (history === null || this.settings === null) {
+      return;
+    }
+    this.commitCrop();
+    this.cancelWbPicker();
+    const document = move(history);
+    if (document !== null) {
+      this.#apply(document);
+    }
   }
 
   /** Saves the waiting edits now. Resolves when all saves are done. */
@@ -580,14 +700,30 @@ export class DevelopStore {
     this.#closeSession();
     this.photoId = null;
     this.settings = null;
+    this.#history = null;
     this.status = 'empty';
     await flushed;
   }
 
-  #edit(next: DevelopDocument): void {
+  /**
+   * One user edit: applies `next` and records the step. While the crop tool is
+   * active, the step gets the crop that the history has, because the crop
+   * change is not a step yet. `ownCrop` records the crop of `next`.
+   */
+  #edit(next: DevelopDocument, label: string, mergeKey: string | null, ownCrop = false): void {
+    const history = this.#history;
+    if (!this.#apply(next) || history === null) {
+      return;
+    }
+    const recorded = this.cropActive && !ownCrop ? withCropField(next, cropFieldOf(history.current)) : next;
+    history.record(recorded, label, mergeKey);
+  }
+
+  /** Sets the settings and starts the save timer. Returns false when nothing changes. */
+  #apply(next: DevelopDocument): boolean {
     const photoId = this.photoId;
     if (photoId === null || this.settings === null || sameDocument(this.settings, next)) {
-      return;
+      return false;
     }
     this.settings = next;
     this.#dirty = { photoId, settings: next };
@@ -598,6 +734,7 @@ export class DevelopStore {
       this.#timer = null;
       void this.flush();
     }, this.#delay);
+    return true;
   }
 
   async #save(photoId: PhotoId, settings: DevelopDocument): Promise<void> {

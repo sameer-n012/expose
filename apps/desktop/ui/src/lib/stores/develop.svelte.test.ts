@@ -188,6 +188,28 @@ describe('DevelopStore', () => {
     expect(store.photoId).toBe(4);
   });
 
+  it('waits for a running save before it loads the settings of a photo', async () => {
+    const { store, api } = setup();
+    let stored = doc();
+    let finishSave = (): void => undefined;
+    api.getSettings.mockImplementation(async (id) => (id === 3 ? stored : doc()));
+    api.setSettings.mockImplementation(async (_id, settings) => {
+      await new Promise<void>((resolve) => (finishSave = resolve));
+      stored = settings;
+      return settings;
+    });
+    await store.activate(3);
+    store.setSlider('shadows', 40);
+    void store.activate(4);
+    const back = store.activate(3);
+    await vi.advanceTimersByTimeAsync(0);
+    finishSave();
+    await back;
+    expect(store.photoId).toBe(3);
+    expect(store.settings?.tone.shadows).toBe(40);
+    expect(store.canUndo).toBe(true);
+  });
+
   it('flushes when the module changes (target becomes null) and on dispose', async () => {
     const { store, api, modules, library } = setup();
     library.selectedIds = [3];
@@ -242,6 +264,8 @@ describe('DevelopStore', () => {
     api.getSettings.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
     const first = store.activate(3);
     const second = store.activate(4);
+    // The load starts after the wait for a running save.
+    await vi.advanceTimersByTimeAsync(0);
     release(doc());
     await Promise.all([first, second]);
     expect(store.photoId).toBe(4);
