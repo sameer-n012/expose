@@ -2,7 +2,7 @@
 
 Work tracker for Expose. `FEATURES.md` is the master feature list. This file tracks the work in progress and partial work.
 
-`FEATURES.md` items marked `[x]` (2026-10-04, after the operator check in the real webview): 2.2 exposure, contrast, highlights/shadows/whites/blacks; 2.2 point tone curve; sharpening; crop with presets and overlays; straighten/rotate/flip; histogram with clipping warnings (P2); reset (all settings or one panel); 5.1 the four P1 export items. White balance stays open (presets in the UI and the eyedropper are missing); automatic tone stays open (no UI yet). Loupe view stays open (no 1:1 zoom).
+`FEATURES.md` items marked `[x]` (2026-10-04, after the operator check in the real webview): 2.2 exposure, contrast, highlights/shadows/whites/blacks; 2.2 point tone curve; sharpening; crop with presets and overlays; straighten/rotate/flip; histogram with clipping warnings (P2); reset (all settings or one panel); 5.1 the four P1 export items. White balance and automatic tone wait for the operator check (item 15 in "Next"). Loupe view stays open (no 1:1 zoom).
 
 Operator checks in the real webview (2026-10-04/05): loupe view, Grid/Loupe keys, Tone curve panel, Detail panel, histogram, crop tool, Reset all, sharp cropped previews, and crop polish work. 2026-10-10: the Editor first version (open, zoom/pan, layers panel, adjustment layers, undo/redo) works.
 
@@ -10,7 +10,7 @@ Operator checks in the real webview (2026-10-04/05): loupe view, Grid/Loupe keys
 
 ## In progress
 
-- (none — all agent branches are merged; 2026-11-12)
+- (none — all agent branches are merged; 2026-12-31)
 
 ## Next (suggested order)
 
@@ -42,6 +42,9 @@ Model hint: **S** = easier task (use the sonnet model), **O** = hard task (use t
    - Follow-ups (filters): faster filters (SIMD or a GPU path; the 400 ms target is missed at large radii: 443–615 ms; O); add the filter limits to `lib/rustConstants.test.ts` (radius 0.1–1000, amount 0.01–5, threshold 0–255; S); rename one of the two `MAX_FILTER_RADIUS` constants (`filter` f32 1000 vs `transform` f64 32; S).
 14. [ ] **editor-crop-check** (operator) — check in the real webview: crop tool (`C`): the box starts on the full canvas; 8 handles, move, Alt = about the center, arrows 1 px / Shift 10 px; drag outside the box straightens (Shift = whole degrees, ±45°); aspect presets + swap; W / H / angle fields; rule-of-thirds and the dimmed outside; Enter / Commit; Escape resets, then leaves; "Delete cropped pixels" off, then move a layer: the hidden pixels come back; a crop larger than the canvas (transparent new area); masks move with their layers; a straightened crop of a 4096² photo ("Cropping…", about 1.1–1.6 s per layer); the view fits after the crop; undo / redo restore the size (also in the History panel); all of this in a rotated view. After the check, mark "Crop tool (with straighten; delete or hide cropped pixels)" in `FEATURES.md` (ADR 0032).
    - Follow-ups (crop): a GPU or threaded resampler for straightened crops (O); a GPU preview of the straightened result during the crop (`render_view_transformed`; O); add `MAX_DIMENSION` (UI copy `MAX_CROP_SIZE` = 30000) to `lib/rustConstants.test.ts` (S); undo of a crop does not restore the reselect state.
+15. [ ] **develop-white-balance-check** (operator) — check in the real webview: the white balance select (As shot, six presets, Custom); the Temperature and Tint sliders show the values of the mode; no color jump from As shot to Custom; the neutral picker (`W` or "Pick"; crosshair, click on a gray area, `Escape` cancels) also on a cropped, straightened, and flipped photo; the toasts for a clipped, dark, or strongly colored area; the picker and the crop tool end each other; "Auto" and `Mod+U` set the six tone values in one step. After the check, mark in `FEATURES.md`: "White balance" and "Automatic tone" (ADR 0033).
+   - Follow-ups: real camera as-shot values for RAW (see develop-tuning); a larger picker sample for noisy photos.
+16. [ ] **loupe-zoom** (O) — 1:1 zoom and pan in the library loupe (P1 "Loupe view"). The preview session keeps at most a 4096 px base, so 1:1 needs the full-resolution source or a region render. Write the ADR first.
 
 ### Follow-ups from editor-gpu (ADR 0012)
 
@@ -75,6 +78,7 @@ Model hint: **S** = easier task (use the sonnet model), **O** = hard task (use t
 
 ## Done
 
+- [x] **develop-white-balance + develop-auto-tone** (PRs #114, #115, ADR 0033) — shell `preview_sample_white_balance`, `preview_auto_tone` (about 21 ms), `SessionInfo.asShot`, `preview/analysis.rs`, `PreviewError::WhiteBalanceSample`; UI preset select, effective slider values, neutral picker (`W`, `PreviewCanvas` `onpick`), "Auto" (`Mod+U`), `lib/develop/toneActions.ts`; error toasts show the message of a failed command. Waits for the operator check (item 15 in "Next").
 - [x] **editor-filters** (PRs #109–#111, ADR 0031) — crate `expose_editor::filter` (`FilterSession::{begin, apply, commit, cancel}`, `Document::apply_filter`, `FilterSpec::{GaussianBlur, UnsharpMask}`, `FilterTarget`; exact kernel below sigma 2, 4 extended box passes above; 304–615 ms at 4096²); shell `editor_filter_preview/commit/cancel` (cancelled by any other operation; queued previews superseded; `EditorEngineError::FilterNotActive`); UI Filter menu, `GaussianBlurDialog.svelte`, `UnsharpMaskDialog.svelte`, `lib/editor/filter.ts`. Waits for the operator check (item 13 in "Next").
 - [x] **editor-crop** (PRs #108, #110, #112, ADR 0032) — crate `Document::crop_canvas(&CropSpec)` (offset-only path for whole-pixel crops at 0°, shared free-transform resampler otherwise, `EditKind::Canvas` undo); shell `EditDto::CropCanvas` (step "Crop"), GPU cache clear on a canvas size change; UI tool `C` (`lib/editor/crop.ts`, `CropOptions.svelte`, overlay). Waits for the operator check (item 14 in "Next").
 
