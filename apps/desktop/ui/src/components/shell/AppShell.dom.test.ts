@@ -264,3 +264,30 @@ describe('toasts', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+describe('develop tool keys', () => {
+  // The preview asks for frames that the fake catalog does not render; only the keys matter here.
+  it('switches between the neutral picker and the crop tool, and cancels with Escape', async () => {
+    await renderShell();
+    await vi.waitFor(() => expect(app.library.photoAt(0)).toBeDefined());
+    app.library.click(0, { toggle: false, range: false });
+    await press('d');
+    const picker = await screen.findByRole<HTMLButtonElement>('button', { name: 'White balance picker' });
+    await vi.waitFor(() => expect(picker.disabled).toBe(false));
+    const pressed = () => picker.getAttribute('aria-pressed');
+
+    // Both tools use Escape: each switch must move the keys without a conflict.
+    await press('w');
+    expect(pressed()).toBe('true');
+    await press('r');
+    expect(pressed()).toBe('false');
+    await press('w');
+    expect(pressed()).toBe('true');
+    await press('Escape');
+    expect(pressed()).toBe('false');
+    await press('r');
+    await press('w');
+    expect(pressed()).toBe('true');
+    expect(toasts.items).toEqual([]);
+  });
+});

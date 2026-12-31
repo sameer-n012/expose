@@ -68,6 +68,7 @@
       padded={cropping}
       overlay={cropping ? cropOverlay : undefined}
       onframe={(event) => feed.push(event.frame)}
+      onpick={develop.wbPicking ? (x, y) => void develop.pickWhiteBalance(x, y) : undefined}
     />
   {/if}
 </div>

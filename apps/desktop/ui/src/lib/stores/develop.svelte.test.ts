@@ -17,8 +17,10 @@ function setup(initial: DevelopDocument = doc()) {
   const api = {
     getSettings: vi.fn(async (_id: number) => initial),
     setSettings: vi.fn(async (_id: number, s: DevelopDocument) => s),
-    openPreview: vi.fn(async (id: number) => ({ session: id * 10, width: 4, height: 3 }) as never),
+    openPreview: vi.fn(async (id: number) => ({ session: id * 10, width: 4, height: 3, asShot: { temperature: 5200, tint: 4 } })),
     closePreview: vi.fn(async (_s: number) => undefined),
+    sampleWhiteBalance: vi.fn(),
+    autoTone: vi.fn(),
   } satisfies DevelopApi;
   const toasts = new ToastStore();
   const modules = { active: 'develop' as const };

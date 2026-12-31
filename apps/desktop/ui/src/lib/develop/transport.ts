@@ -14,6 +14,7 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import { usesHttpSchemeForm } from '../library/thumbnail';
+import type { AutoToneValues, WhiteBalanceValues } from './settings';
 
 /** Develop settings as the shell reads them (snake_case JSON; missing fields are defaults). */
 export type DevelopSettingsJson = { readonly [key: string]: unknown };
@@ -26,6 +27,13 @@ export interface SessionInfo {
   readonly session: number;
   readonly width: number;
   readonly height: number;
+  /** The white balance that the camera recorded. */
+  readonly asShot: WhiteBalanceValues;
+}
+
+/** The result of the neutral picker. `clamped`: the picked color is not near neutral. */
+export interface WhiteBalanceSample extends WhiteBalanceValues {
+  readonly clamped: boolean;
 }
 
 /** The names of the transports. */
@@ -82,6 +90,24 @@ export function openPreview(
 /** Closes a preview session and frees its GPU memory. */
 export function closePreview(session: number): Promise<void> {
   return invoke<void>('preview_close', { session });
+}
+
+/**
+ * The white balance that makes a point of the image neutral. `x` and `y` are
+ * in `0..=1`, relative to the displayed frame (after flip, straighten, crop).
+ */
+export function sampleWhiteBalance(
+  session: number,
+  settings: DevelopSettingsJson,
+  x: number,
+  y: number,
+): Promise<WhiteBalanceSample> {
+  return invoke<WhiteBalanceSample>('preview_sample_white_balance', { session, settings, x, y });
+}
+
+/** The tone values that automatic tone gives for the image of a session. */
+export function autoTonePreview(session: number, settings: DevelopSettingsJson): Promise<AutoToneValues> {
+  return invoke<AutoToneValues>('preview_auto_tone', { session, settings });
 }
 
 /** The `ipc` transport: the `preview_render` command. */

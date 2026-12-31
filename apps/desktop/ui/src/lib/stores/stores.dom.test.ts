@@ -134,6 +134,7 @@ describe('describeError', () => {
   it('describes errors, strings, and other values', () => {
     expect(describeError(new Error('x'))).toBe('x');
     expect(describeError('plain')).toBe('plain');
+    expect(describeError({ kind: 'invalidInput', message: 'readable' })).toBe('readable');
     expect(describeError({ code: 3 })).toBe('{"code":3}');
     expect(describeError(undefined)).toBe('undefined');
     const circular: Record<string, unknown> = {};

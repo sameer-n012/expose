@@ -44,6 +44,10 @@ export function describeError(error: unknown): string {
   if (typeof error === 'string') {
     return error;
   }
+  // A failed shell command gives a plain object with a readable message.
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+    return error.message;
+  }
   try {
     return JSON.stringify(error) ?? String(error);
   } catch (jsonError: unknown) {

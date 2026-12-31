@@ -122,6 +122,26 @@ export function containRect(boxWidth: number, boxHeight: number, imageWidth: num
 }
 
 /**
+ * A point of a box (CSS pixels from its top left corner) as a normalized
+ * `0..1` point of a frame that is scaled to fit the box and centered
+ * (`object-fit: contain`). Null outside the frame, or without a size.
+ */
+export function pointInFrame(
+  box: { readonly width: number; readonly height: number },
+  frame: { readonly width: number; readonly height: number },
+  x: number,
+  y: number,
+): { x: number; y: number } | null {
+  const content = containRect(box.width, box.height, frame.width, frame.height);
+  if (content.width === 0) {
+    return null;
+  }
+  const fx = (x - content.x) / content.width;
+  const fy = (y - content.y) / content.height;
+  return fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1 ? { x: fx, y: fy } : null;
+}
+
+/**
  * A pointer move in CSS pixels as a normalized move in the frame shown in
  * `content`. `content` is the displayed (zoomed-out) image rect.
  */

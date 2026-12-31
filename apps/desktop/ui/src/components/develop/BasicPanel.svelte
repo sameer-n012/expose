@@ -6,7 +6,16 @@
   disabled.
 -->
 <script lang="ts">
-  import { modeName, RANGES, sliderValue, TONE_KEYS, type SliderKey } from '../../lib/develop/settings';
+  import {
+    modeName,
+    PRESET_NAMES,
+    presetName,
+    RANGES,
+    sliderValue,
+    TONE_KEYS,
+    type PresetName,
+    type SliderKey,
+  } from '../../lib/develop/settings';
   import type { DevelopStore } from '../../lib/stores/develop.svelte';
   import SliderRow from './SliderRow.svelte';
 
@@ -17,7 +26,16 @@
   let { develop }: Props = $props();
 
   const settings = $derived(develop.settings);
-  const mode = $derived(settings === null ? 'as_shot' : modeName(settings));
+  /** The select value: a mode, a known preset, or `preset` (unknown preset). */
+  const choice = $derived(settings === null ? 'as_shot' : (presetName(settings) ?? modeName(settings)));
+  const PRESET_LABELS: Readonly<Record<PresetName, string>> = {
+    daylight: 'Daylight',
+    cloudy: 'Cloudy',
+    shade: 'Shade',
+    tungsten: 'Tungsten',
+    fluorescent: 'Fluorescent',
+    flash: 'Flash',
+  };
   const TONE_LABELS: Readonly<Record<(typeof TONE_KEYS)[number], string>> = {
     contrast: 'Contrast',
     highlights: 'Highlights',
@@ -27,13 +45,21 @@
   };
 
   function value(key: SliderKey): number {
-    return settings === null ? 0 : sliderValue(settings, key);
+    if (settings === null) {
+      return 0;
+    }
+    // White balance sliders show the effective values (as shot, preset, or custom).
+    if (key === 'temperature' || key === 'tint') {
+      return develop.whiteBalance?.[key] ?? 0;
+    }
+    return sliderValue(settings, key);
   }
 
   function onmode(event: Event & { currentTarget: HTMLSelectElement }): void {
     const next = event.currentTarget.value;
-    if (next === 'as_shot' || next === 'custom') {
-      develop.setWhiteBalanceMode(next);
+    const known = next === 'as_shot' || next === 'custom' ? next : PRESET_NAMES.find((name) => name === next);
+    if (known !== undefined) {
+      develop.setWhiteBalanceMode(known);
     }
   }
 </script>
@@ -43,18 +69,33 @@
   <div class="body" role="group" aria-label="Basic develop settings">
     <div class="mode">
       <label for="wb-mode">White balance</label>
-      <select id="wb-mode" value={mode} disabled={settings === null} onchange={onmode}>
-        <option value="as_shot">As shot</option>
-        <option value="custom">Custom</option>
-        {#if mode === 'preset'}<option value="preset" disabled>Preset</option>{/if}
-      </select>
+      <span class="controls">
+        <select id="wb-mode" value={choice} disabled={settings === null} onchange={onmode}>
+          <option value="as_shot">As shot</option>
+          {#each PRESET_NAMES as name (name)}
+            <option value={name}>{PRESET_LABELS[name]}</option>
+          {/each}
+          <option value="custom">Custom</option>
+          {#if choice === 'preset'}<option value="preset" disabled>Preset</option>{/if}
+        </select>
+        <button
+          type="button"
+          aria-label="White balance picker"
+          title="Pick a neutral color (W)"
+          aria-pressed={develop.wbPicking}
+          disabled={settings === null || develop.session === null}
+          onclick={() => develop.toggleWbPicker()}
+        >
+          Pick
+        </button>
+      </span>
     </div>
     <SliderRow
       label="Temperature"
       value={value('temperature')}
       {...RANGES.temperature}
       unit="K"
-      disabled={settings === null || mode === 'as_shot'}
+      disabled={settings === null}
       onchange={(v) => develop.setSlider('temperature', v)}
       onreset={() => develop.resetSlider('temperature')}
     />
@@ -62,7 +103,7 @@
       label="Tint"
       value={value('tint')}
       {...RANGES.tint}
-      disabled={settings === null || mode === 'as_shot'}
+      disabled={settings === null}
       onchange={(v) => develop.setSlider('tint', v)}
       onreset={() => develop.resetSlider('tint')}
     />
@@ -87,6 +128,14 @@
       />
     {/each}
     <div class="actions">
+      <button
+        type="button"
+        title="Automatic tone (Mod+U)"
+        disabled={settings === null || develop.session === null || develop.autoToneBusy}
+        onclick={() => void develop.autoTone()}
+      >
+        Auto
+      </button>
       <button type="button" disabled={settings === null} onclick={() => develop.resetBasic()}>Reset</button>
     </div>
   </div>
@@ -121,8 +170,17 @@
     padding: var(--space-1) var(--space-3);
     font-size: var(--font-size-sm);
   }
+  .controls,
+  .actions {
+    display: flex;
+    gap: var(--space-2);
+  }
   .actions {
     padding: var(--space-3) var(--space-4);
+  }
+  button[aria-pressed='true'] {
+    border-color: var(--color-accent);
+    color: var(--color-accent);
   }
   button:disabled {
     opacity: 0.5;

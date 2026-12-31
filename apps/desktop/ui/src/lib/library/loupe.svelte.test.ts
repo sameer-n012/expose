@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DevelopDocument } from '../develop/settings';
+import type { SessionInfo } from '../develop/transport';
 import { LoupeStore, type LoupeApi } from './loupe.svelte';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -15,7 +16,7 @@ function setup() {
     }),
     openPreview: vi.fn(async (id: number) => {
       calls.push(`open ${id}`);
-      return { session: id * 10, width: 4, height: 3 } as never;
+      return { session: id * 10, width: 4, height: 3, asShot: { temperature: 5200, tint: 4 } };
     }),
     closePreview: vi.fn(async (session: number) => {
       calls.push(`close ${session}`);
@@ -72,14 +73,12 @@ describe('LoupeStore', () => {
 
   it('ignores a late result for a photo that is no longer current', async () => {
     const { store, api } = setup();
-    let release: (value: { session: number; width: number; height: number }) => void = () => undefined;
-    api.openPreview.mockImplementationOnce(
-      () => new Promise((resolve) => (release = resolve as unknown as typeof release)),
-    );
+    let release: (value: SessionInfo) => void = () => undefined;
+    api.openPreview.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
     const first = store.show(1);
     const second = store.show(2);
     await second;
-    release({ session: 10, width: 4, height: 3 });
+    release({ session: 10, width: 4, height: 3, asShot: { temperature: 5200, tint: 4 } });
     await first;
     expect(store.photoId).toBe(2);
     expect(store.session?.session).toBe(20);
