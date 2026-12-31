@@ -16,8 +16,9 @@
 //! Thus a fast slider never builds a queue of stale frames: the next frame
 //! after the current one is always the newest request.
 //!
-//! Open and close jobs do not coalesce. They run in order, before a waiting
-//! frame request.
+//! Open, close, white balance sample, and automatic tone jobs do not
+//! coalesce. They run in order, before a waiting frame request. The sample
+//! and automatic tone jobs use the CPU only (see [`super::analysis`]).
 //!
 //! # Pipelining
 //!
@@ -72,7 +73,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use expose_core::buffer::WorkingImage;
-use expose_core::develop::DevelopSettings;
+use expose_core::develop::{BasicTone, DevelopSettings};
 use expose_develop::{
     DevelopError, DisplayEncoder, DisplaySpace, Pipeline, PreviewRenderer, SourceInfo,
     downsample_area, preview_size,
@@ -81,6 +82,7 @@ use expose_gpu::{GpuContext, GpuContextOptions, GpuError};
 use expose_raw::{BitDepth, EncodeError, EncodeOptions, encode};
 use serde::{Deserialize, Serialize};
 
+use super::analysis::{self, TemperatureTint, WhiteBalanceSample};
 use super::frame::{FrameHeader, FrameTimings, rgba8_body_len};
 use crate::error::{CommandError, ErrorKind};
 
@@ -116,7 +118,7 @@ pub const FRAME_JPEG_QUALITY: u8 = 85;
 pub type SessionId = u64;
 
 /// The result of a session open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     /// The session id.
@@ -125,6 +127,8 @@ pub struct SessionInfo {
     pub width: u32,
     /// The preview height in pixels.
     pub height: u32,
+    /// The white balance that the source recorded, as slider values.
+    pub as_shot: TemperatureTint,
 }
 
 /// The form of a frame body.
@@ -193,6 +197,9 @@ pub enum PreviewError {
     /// The develop pipeline or a GPU step failed.
     #[error("cannot develop the preview: {0}")]
     Develop(#[from] DevelopError),
+    /// A sampled point cannot give a white balance.
+    #[error("cannot set the white balance: {0}")]
+    WhiteBalanceSample(&'static str),
     /// The file encode of a frame failed.
     #[error("cannot encode the frame: {0}")]
     Encode(#[from] EncodeError),
@@ -209,7 +216,9 @@ impl From<PreviewError> for CommandError {
         let kind = match &error {
             PreviewError::Superseded => ErrorKind::Superseded,
             PreviewError::SessionNotFound(_) => ErrorKind::NotFound,
-            PreviewError::InvalidSize(_) | PreviewError::Develop(DevelopError::Settings(_)) => {
+            PreviewError::InvalidSize(_)
+            | PreviewError::WhiteBalanceSample(_)
+            | PreviewError::Develop(DevelopError::Settings(_) | DevelopError::EmptyHistogram) => {
                 ErrorKind::InvalidInput
             }
             PreviewError::GpuUnavailable(_) => ErrorKind::Unavailable,
@@ -332,6 +341,18 @@ pub fn input_long_edge(base: (u32, u32), output: (u32, u32), frame_long_edge: u3
 enum Job {
     Open(OpenRequest, Reply<SessionInfo>),
     Close(SessionId),
+    SampleWhiteBalance {
+        session: SessionId,
+        settings: Box<DevelopSettings>,
+        /// The relative position `(x, y)` in the frame.
+        point: (f64, f64),
+        reply: Reply<WhiteBalanceSample>,
+    },
+    AutoTone {
+        session: SessionId,
+        settings: Box<DevelopSettings>,
+        reply: Reply<BasicTone>,
+    },
 }
 
 struct RenderJob {
@@ -468,6 +489,51 @@ impl PreviewEngine {
         receive(receiver).await
     }
 
+    /// Calculates the white balance that makes the point `(x, y)` of the
+    /// frame neutral, and waits for it. `x` and `y` are in `0..=1`, relative
+    /// to the frame that `settings` gives.
+    ///
+    /// # Errors
+    ///
+    /// [`PreviewError::SessionNotFound`],
+    /// [`PreviewError::WhiteBalanceSample`], and the settings errors.
+    pub async fn sample_white_balance_async(
+        &self,
+        session: SessionId,
+        settings: DevelopSettings,
+        x: f64,
+        y: f64,
+    ) -> Result<WhiteBalanceSample, PreviewError> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.push_job(Job::SampleWhiteBalance {
+            session,
+            settings: Box::new(settings),
+            point: (x, y),
+            reply: reply_to(sender),
+        });
+        receive(receiver).await
+    }
+
+    /// Calculates the automatic tone of a session, and waits for it. Only
+    /// the white balance and the crop of `settings` have an effect.
+    ///
+    /// # Errors
+    ///
+    /// [`PreviewError::SessionNotFound`] and the develop errors.
+    pub async fn auto_tone_async(
+        &self,
+        session: SessionId,
+        settings: DevelopSettings,
+    ) -> Result<BasicTone, PreviewError> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.push_job(Job::AutoTone {
+            session,
+            settings: Box::new(settings),
+            reply: reply_to(sender),
+        });
+        receive(receiver).await
+    }
+
     /// Requests a frame and blocks the calling thread until it is ready.
     /// Do not call this on the main thread or an async worker thread.
     ///
@@ -537,6 +603,10 @@ fn fail_job(job: Job, error: &PreviewError) {
     match job {
         Job::Open(_, reply) => reply(Err(PreviewError::Stopped(error.to_string()))),
         Job::Close(_) => {}
+        Job::SampleWhiteBalance { reply, .. } => {
+            reply(Err(PreviewError::Stopped(error.to_string())));
+        }
+        Job::AutoTone { reply, .. } => reply(Err(PreviewError::Stopped(error.to_string()))),
     }
 }
 
@@ -720,6 +790,7 @@ impl Renderer {
         if request.max_long_edge == 0 || request.max_long_edge > MAX_LONG_EDGE {
             return Err(PreviewError::InvalidSize(request.max_long_edge));
         }
+        let as_shot = analysis::as_shot(&request.source)?;
         let ctx = self.gpu()?;
         let original = (request.image.width(), request.image.height());
         let base = downsample_area(
@@ -754,6 +825,7 @@ impl Renderer {
             session: id,
             width,
             height,
+            as_shot,
         })
     }
 
@@ -761,25 +833,47 @@ impl Renderer {
         self.sessions.retain(|session| session.id != id);
     }
 
-    fn render(&mut self, job: &RenderJob) -> Result<Frame, PreviewError> {
-        let started = Instant::now();
-        let id = job.request.session;
-        let index = self
-            .sessions
+    /// Returns the session `id` and marks it as the most recently used (it
+    /// moves to the end of the list).
+    fn touch(sessions: &mut Vec<Session>, id: SessionId) -> Result<&mut Session, PreviewError> {
+        let index = sessions
             .iter()
             .position(|session| session.id == id)
             .ok_or(PreviewError::SessionNotFound(id))?;
-        // Move the session to the end: it is now the most recently used.
-        let session = self.sessions.remove(index);
-        self.sessions.push(session);
+        let session = sessions.remove(index);
+        sessions.push(session);
+        sessions
+            .last_mut()
+            .ok_or(PreviewError::Internal("the session list is empty"))
+    }
+
+    fn sample_white_balance(
+        &mut self,
+        id: SessionId,
+        settings: &DevelopSettings,
+        (x, y): (f64, f64),
+    ) -> Result<WhiteBalanceSample, PreviewError> {
+        let session = Self::touch(&mut self.sessions, id)?;
+        analysis::sample_white_balance(&session.base, &session.source, settings, x, y)
+    }
+
+    fn auto_tone(
+        &mut self,
+        id: SessionId,
+        settings: &DevelopSettings,
+    ) -> Result<BasicTone, PreviewError> {
+        let session = Self::touch(&mut self.sessions, id)?;
+        analysis::automatic_tone(&session.base, &session.source, settings)
+    }
+
+    fn render(&mut self, job: &RenderJob) -> Result<Frame, PreviewError> {
+        let started = Instant::now();
+        let id = job.request.session;
+        let session = Self::touch(&mut self.sessions, id)?;
         let ctx = self
             .gpu
             .as_ref()
             .ok_or(PreviewError::Internal("a session exists without a GPU"))?;
-        let session = self
-            .sessions
-            .last_mut()
-            .ok_or(PreviewError::Internal("the session list is empty"))?;
         let frame_long_edge = effective_long_edge(session.frame_limit, job.request.long_edge)?;
         let mut pipeline = Pipeline::new(&job.request.settings, &session.source)?;
         pipeline.set_apply_geometry(job.request.apply_geometry);
@@ -847,6 +941,25 @@ fn render_loop(shared: &Shared) {
             Work::Job(Job::Close(id)) => renderer.close(id),
             Work::Job(Job::Open(request, reply)) => {
                 let result = guarded(&mut renderer, |r| r.open(&request));
+                reply(result);
+            }
+            Work::Job(Job::SampleWhiteBalance {
+                session,
+                settings,
+                point,
+                reply,
+            }) => {
+                let result = guarded(&mut renderer, |r| {
+                    r.sample_white_balance(session, &settings, point)
+                });
+                reply(result);
+            }
+            Work::Job(Job::AutoTone {
+                session,
+                settings,
+                reply,
+            }) => {
+                let result = guarded(&mut renderer, |r| r.auto_tone(session, &settings));
                 reply(result);
             }
             Work::Render(job) => {
@@ -988,6 +1101,14 @@ mod tests {
         assert_eq!(kind(PreviewError::Superseded), ErrorKind::Superseded);
         assert_eq!(kind(PreviewError::SessionNotFound(3)), ErrorKind::NotFound);
         assert_eq!(kind(PreviewError::InvalidSize(0)), ErrorKind::InvalidInput);
+        assert_eq!(
+            kind(PreviewError::WhiteBalanceSample("x")),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            kind(PreviewError::Develop(DevelopError::EmptyHistogram)),
+            ErrorKind::InvalidInput
+        );
         assert_eq!(kind(PreviewError::Stopped("x".into())), ErrorKind::Internal);
     }
 
@@ -1019,6 +1140,43 @@ mod tests {
             // Alpha is opaque everywhere.
             assert!(frame.body[32..].chunks_exact(4).all(|px| px[3] == 255));
         }
+    }
+
+    #[test]
+    fn analysis_jobs_run_on_an_open_session() {
+        let Some((engine, info)) = engine_with_session(320, 200) else {
+            return;
+        };
+        assert!((6400.0..=6600.0).contains(&info.as_shot.temperature));
+        let values = pollster::block_on(engine.sample_white_balance_async(
+            info.session,
+            DevelopSettings::default(),
+            0.5,
+            0.5,
+        ))
+        .unwrap();
+        assert!(expose_core::develop::ranges::TINT.contains(&values.tint));
+        let tone =
+            pollster::block_on(engine.auto_tone_async(info.session, DevelopSettings::default()))
+                .unwrap();
+        assert!(expose_core::develop::ranges::EXPOSURE.contains(&tone.exposure));
+    }
+
+    #[test]
+    fn analysis_jobs_fail_for_an_unknown_session() {
+        // No open, so this test needs no GPU.
+        let engine = PreviewEngine::start().unwrap();
+        let error = pollster::block_on(engine.sample_white_balance_async(
+            7,
+            DevelopSettings::default(),
+            0.5,
+            0.5,
+        ))
+        .unwrap_err();
+        assert!(matches!(error, PreviewError::SessionNotFound(7)), "{error}");
+        let error =
+            pollster::block_on(engine.auto_tone_async(7, DevelopSettings::default())).unwrap_err();
+        assert!(matches!(error, PreviewError::SessionNotFound(7)), "{error}");
     }
 
     #[test]
@@ -1260,6 +1418,8 @@ mod tests {
             .map(|_| match next_work(&engine.shared) {
                 Work::Job(Job::Close(id)) => format!("close {id}"),
                 Work::Job(Job::Open(..)) => "open".to_owned(),
+                Work::Job(Job::SampleWhiteBalance { .. }) => "sample".to_owned(),
+                Work::Job(Job::AutoTone { .. }) => "auto tone".to_owned(),
                 Work::Render(job) => format!("render {}", job.request.session),
                 Work::Stop(..) => "stop".to_owned(),
             })

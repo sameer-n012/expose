@@ -21,10 +21,15 @@
 //!
 //! The `preview` URI scheme ([`crate::preview_protocol`]) serves the same
 //! frames, and also JPEG and PNG frames, for the transport benchmark.
+//!
+//! The [`analysis`] module calculates values for the develop sliders (white
+//! balance and automatic tone) from the session source, on the CPU.
 
+pub mod analysis;
 pub mod engine;
 pub mod frame;
 
+pub use analysis::{TemperatureTint, WhiteBalanceSample};
 pub use engine::{
     CROP_BASE_LONG_EDGE, DEFAULT_LONG_EDGE, Frame, FrameFormat, INPUT_STEP, MAX_LONG_EDGE,
     MIN_LONG_EDGE, OpenRequest, PreviewEngine, PreviewError, RenderRequest, SessionId, SessionInfo,

@@ -1,4 +1,5 @@
-//! Develop preview commands: open a session, render frames, close.
+//! Develop preview commands: open a session, render frames, calculate white
+//! balance and automatic tone values, close.
 //!
 //! The frame transport is a raw binary IPC response: `preview_render`
 //! returns `tauri::ipc::Response`, and the UI gets an `ArrayBuffer` with
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use expose_catalog::{CatalogStore, PhotoId};
-use expose_core::develop::DevelopSettings;
+use expose_core::develop::{BasicTone, DevelopSettings};
 use expose_develop::{DisplaySpace, SourceInfo};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody, Response};
@@ -21,7 +22,7 @@ use super::{run_blocking, with_catalog};
 use crate::error::{CommandError, ErrorKind};
 use crate::preview::{
     DEFAULT_LONG_EDGE, FrameFormat, OpenRequest, PreviewEngine, PreviewError, RenderRequest,
-    SessionId, SessionInfo, test_pattern,
+    SessionId, SessionInfo, WhiteBalanceSample, test_pattern,
 };
 
 /// The display color space argument of the UI.
@@ -163,6 +164,42 @@ pub async fn preview_render(
         })
         .await?;
     Ok(Response::new(frame.body))
+}
+
+/// Returns the white balance that makes a point of the frame neutral. `x`
+/// and `y` are in `0..=1`, relative to the displayed frame (after the flip,
+/// straighten, and crop of `settings`). The sample comes from the source
+/// before all develop stages.
+///
+/// `clamped` is `true` when a value is limited to its slider range.
+///
+/// Errors: `invalidInput` (settings, `x` or `y`, or a sample that is
+/// clipped, too dark, or transparent), `notFound` (session), `internal`.
+#[tauri::command]
+pub async fn preview_sample_white_balance(
+    engine: State<'_, PreviewEngine>,
+    session: SessionId,
+    settings: DevelopSettings,
+    x: f64,
+    y: f64,
+) -> Result<WhiteBalanceSample, CommandError> {
+    Ok(engine
+        .sample_white_balance_async(session, settings, x, y)
+        .await?)
+}
+
+/// Returns automatic values for the basic tone sliders. Only the white
+/// balance and the crop of `settings` have an effect.
+///
+/// Errors: `invalidInput` (settings, or an image with no usable pixel),
+/// `notFound` (session), `internal`.
+#[tauri::command]
+pub async fn preview_auto_tone(
+    engine: State<'_, PreviewEngine>,
+    session: SessionId,
+    settings: DevelopSettings,
+) -> Result<BasicTone, CommandError> {
+    Ok(engine.auto_tone_async(session, settings).await?)
 }
 
 /// Closes a session and frees its GPU memory. Closing an unknown session
