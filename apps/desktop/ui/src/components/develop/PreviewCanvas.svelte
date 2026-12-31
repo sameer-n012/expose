@@ -19,6 +19,10 @@
   to fit, and zoomed out with the canvas for large angles). A request with the same session and the same settings as the
   last one is not sent again.
 
+  For the before and after view, `ontarget` gives the computed target and a
+  second canvas takes it as `longEdge`, so both get frames of one size.
+  A change of `layout` measures the box again.
+
   With `onpick` set, the cursor is a crosshair and a click on the image gives
   the point as `0..1` of the last drawn frame. A click beside the image, or
   before a frame is drawn, does nothing.
@@ -84,6 +88,14 @@
     overlay?: Snippet<[ScreenRect]> | undefined;
     /** When set, a click on the image calls it with the point in `0..1` of the frame. */
     onpick?: ((x: number, y: number) => void) | undefined;
+    /** The accessible name of the canvas. */
+    label?: string;
+    /** The target long edge to send. Absent: computed from the box. */
+    longEdge?: number | null;
+    /** Called with each target long edge that is computed from the box. */
+    ontarget?: (longEdge: number | null) => void;
+    /** A name of the box layout. A change computes the target again. */
+    layout?: string;
   }
 
   let {
@@ -100,6 +112,10 @@
     padded = false,
     overlay,
     onpick,
+    label = 'Develop preview',
+    longEdge,
+    ontarget,
+    layout,
   }: Props = $props();
 
   let box: HTMLDivElement | undefined = $state();
@@ -220,6 +236,11 @@
    */
   function updateTarget(): void {
     untrack(measureStage);
+    const given = untrack(() => longEdge);
+    if (given !== undefined) {
+      client.setTargetLongEdge(given);
+      return;
+    }
     const current = untrack(() => session);
     if (box === undefined || current === null) {
       return;
@@ -227,7 +248,9 @@
     const rect = box.getBoundingClientRect();
     const ratio = typeof devicePixelRatio === 'number' ? devicePixelRatio : 1;
     const shape = untrack(() => applyGeometry) && frameShape !== null ? frameShape : current;
-    client.setTargetLongEdge(targetLongEdge(rect, ratio, shape, Math.max(current.width, current.height)));
+    const target = targetLongEdge(rect, ratio, shape, Math.max(current.width, current.height));
+    client.setTargetLongEdge(target);
+    untrack(() => ontarget?.(target));
   }
 
   $effect(() => {
@@ -240,6 +263,12 @@
     }
     // Measure before the first request of the session, so that its
     // first frame already has the right size.
+    updateTarget();
+  });
+
+  $effect(() => {
+    void longEdge;
+    void layout;
     updateTarget();
   });
 
@@ -313,7 +342,7 @@
       width={session?.width ?? 0}
       height={session?.height ?? 0}
       style:transform
-      aria-label="Develop preview"
+      aria-label={label}
     ></canvas>
     {#if overlay !== undefined && session !== null && content.width > 0}
       <div
