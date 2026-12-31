@@ -63,6 +63,11 @@
 //! with [`PreviewError::NoOriginal`]. The drop occurs before the new session
 //! is made, so it also applies when the open then fails.
 //!
+//! A slow decode can make an older open arrive after a newer one. Thus each
+//! caller takes an [`OriginalTicket`] before the decode. An open with an
+//! older ticket than the newest one does not keep its original, and does not
+//! drop the original of the newer session.
+//!
 //! The session with the original also keeps the GPU objects of the last
 //! region size (for 2560 x 1600 pixels: about 150 MB, or 420 MB with
 //! sharpening). They are freed together with the original or the session.
@@ -278,10 +283,16 @@ pub struct OpenRequest {
     pub max_long_edge: u32,
     /// The display color space of the frames.
     pub space: DisplaySpace,
-    /// `true` keeps the full-size image in CPU memory, so that region
-    /// requests are possible. See "Originals" in the module docs.
-    pub keep_original: bool,
+    /// A ticket keeps the full-size image in CPU memory, so that region
+    /// requests are possible (if no newer ticket was used). `None` does not
+    /// keep it. See "Originals" in the module docs.
+    pub keep_original: Option<OriginalTicket>,
 }
+
+/// The order of the opens that keep an original. A later ticket is larger.
+/// Get one from [`PreviewEngine::original_ticket`] before the decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OriginalTicket(u64);
 
 impl std::fmt::Debug for OpenRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -434,6 +445,8 @@ impl Shared {
 /// The preview engine. Keep one in the Tauri managed state.
 pub struct PreviewEngine {
     shared: Arc<Shared>,
+    /// See [`Self::original_ticket`].
+    next_ticket: AtomicU64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -463,6 +476,7 @@ impl PreviewEngine {
             .spawn(move || render_loop(&worker))?;
         Ok(Self {
             shared,
+            next_ticket: AtomicU64::new(0),
             thread: Some(thread),
         })
     }
@@ -473,6 +487,13 @@ impl PreviewEngine {
     /// of the same size use the same view.
     pub fn view_builds(&self) -> u64 {
         self.shared.view_builds.load(Ordering::Relaxed)
+    }
+
+    /// Returns the next ticket for [`OpenRequest::keep_original`]. Call it
+    /// before the decode, so that the tickets have the order of the user
+    /// requests and not the order in which the decodes end.
+    pub fn original_ticket(&self) -> OriginalTicket {
+        OriginalTicket(self.next_ticket.fetch_add(1, Ordering::Relaxed))
     }
 
     /// Queues a session open. `reply` gets the session size.
@@ -878,6 +899,8 @@ struct Renderer {
     /// Open sessions, the most recently used last.
     sessions: Vec<Session>,
     next_id: SessionId,
+    /// The newest ticket of an open that keeps an original.
+    newest_original: Option<OriginalTicket>,
     /// Shared with [`Shared::view_builds`].
     view_builds: Arc<AtomicU64>,
 }
@@ -908,7 +931,11 @@ impl Renderer {
         }
         let as_shot = analysis::as_shot(&request.source)?;
         self.gpu()?;
-        if request.keep_original {
+        // `Some(ticket) > None`, so the first ticket always keeps.
+        let keep_original =
+            request.keep_original.is_some() && request.keep_original > self.newest_original;
+        if keep_original {
+            self.newest_original = request.keep_original;
             // Only one session keeps an original. Free the old one before
             // the new session needs memory.
             self.sessions.iter_mut().for_each(Session::drop_original);
@@ -920,7 +947,7 @@ impl Renderer {
         let (base, original_image) =
             if preview_size(original.0, original.1, base_long_edge)? == original {
                 // The image is the base: no downsample and no copy.
-                let kept = if request.keep_original {
+                let kept = if keep_original {
                     Original::Base
                 } else {
                     Original::Dropped
@@ -928,7 +955,7 @@ impl Renderer {
                 (image, kept)
             } else {
                 let base = downsample_area(&image, base_long_edge)?;
-                let kept = if request.keep_original {
+                let kept = if keep_original {
                     Original::Image(image)
                 } else {
                     // Free the full-size image before the GPU upload.
@@ -1243,7 +1270,7 @@ mod tests {
             source: SourceInfo::RENDERED,
             max_long_edge,
             space: DisplaySpace::Srgb,
-            keep_original: false,
+            keep_original: None,
         };
         match pollster::block_on(engine.open_async(request)) {
             Ok(info) => Some((engine, info)),
@@ -1432,7 +1459,7 @@ mod tests {
                 source: SourceInfo::RENDERED,
                 max_long_edge: edge,
                 space: DisplaySpace::DisplayP3,
-                keep_original: false,
+                keep_original: None,
             }))
         };
         assert!(matches!(open(0), Err(PreviewError::InvalidSize(0))));
@@ -1503,6 +1530,7 @@ mod tests {
         // An engine that has stopped answers at once.
         let engine = PreviewEngine {
             shared,
+            next_ticket: AtomicU64::new(0),
             thread: None,
         };
         let error = engine
@@ -1526,6 +1554,7 @@ mod tests {
                 wake: Condvar::new(),
                 view_builds: Arc::default(),
             }),
+            next_ticket: AtomicU64::new(0),
             thread: None,
         }
     }

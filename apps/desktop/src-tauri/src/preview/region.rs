@@ -266,18 +266,26 @@ mod tests {
     use expose_develop::SourceInfo;
     use expose_gpu::GpuContextOptions;
 
-    use super::super::engine::{OpenRequest, PreviewEngine, test_pattern};
+    use super::super::engine::{OpenRequest, OriginalTicket, PreviewEngine, test_pattern};
     use super::*;
     use crate::error::{CommandError, ErrorKind};
 
     /// Opens a session. Returns `None` when the machine has no GPU.
     fn open(engine: &PreviewEngine, image: WorkingImage, keep: bool) -> Option<SessionId> {
+        open_with(engine, image, keep.then(|| engine.original_ticket()))
+    }
+
+    fn open_with(
+        engine: &PreviewEngine,
+        image: WorkingImage,
+        ticket: Option<OriginalTicket>,
+    ) -> Option<SessionId> {
         let request = OpenRequest {
             image,
             source: SourceInfo::RENDERED,
             max_long_edge: 256,
             space: DisplaySpace::Srgb,
-            keep_original: keep,
+            keep_original: ticket,
         };
         match pollster::block_on(engine.open_async(request)) {
             Ok(info) => Some(info.session),
@@ -437,6 +445,25 @@ mod tests {
         let result = render(&engine, first, &settings, (0.5, 0.5), (10, 10));
         assert!(matches!(result, Err(PreviewError::NoOriginal(id)) if id == first));
         render(&engine, second, &settings, (0.5, 0.5), (10, 10)).unwrap();
+    }
+
+    /// The decode of an older photo can end after the decode of a newer one.
+    #[test]
+    fn late_open_of_an_older_photo_does_not_take_the_original() {
+        let engine = PreviewEngine::start().unwrap();
+        let settings = DevelopSettings::default();
+        let older = engine.original_ticket();
+        let newer = engine.original_ticket();
+        let image = || test_pattern(64, 48).unwrap();
+        let Some(current) = open_with(&engine, image(), Some(newer)) else {
+            return;
+        };
+        let Some(late) = open_with(&engine, image(), Some(older)) else {
+            return;
+        };
+        render(&engine, current, &settings, (0.5, 0.5), (10, 10)).unwrap();
+        let result = render(&engine, late, &settings, (0.5, 0.5), (10, 10));
+        assert!(matches!(result, Err(PreviewError::NoOriginal(id)) if id == late));
     }
 
     fn median_ms(mut times: Vec<f64>) -> f64 {

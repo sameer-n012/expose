@@ -53,8 +53,8 @@ impl From<DisplaySpaceArg> for DisplaySpace {
 ///
 /// `keepOriginal` (optional, default `false`): `true` also keeps the
 /// full-size image in CPU memory, which `preview_render_region` needs. Only
-/// one session keeps an original: the call drops the original of all other
-/// sessions.
+/// one session keeps an original: the newest call wins, also when an older
+/// call ends later.
 ///
 /// Errors: `notFound` (photo or file), `io`/`internal` (decode),
 /// `unavailable` (no GPU), `invalidInput` (size).
@@ -67,6 +67,11 @@ pub async fn preview_open<R: Runtime>(
     display_space: Option<DisplaySpaceArg>,
     keep_original: Option<bool>,
 ) -> Result<SessionInfo, CommandError> {
+    // Before the decode: a slow decode of an older photo must not take the
+    // original of a newer one.
+    let ticket = keep_original
+        .unwrap_or(false)
+        .then(|| engine.original_ticket());
     // Hold the catalog lock only to read the path.
     let path: PathBuf = with_catalog(app, move |state| {
         let store = state.lock()?;
@@ -99,7 +104,7 @@ pub async fn preview_open<R: Runtime>(
         source: SourceInfo::RENDERED,
         max_long_edge: max_long_edge.unwrap_or(DEFAULT_LONG_EDGE),
         space: display_space.unwrap_or_default().into(),
-        keep_original: keep_original.unwrap_or(false),
+        keep_original: ticket,
     };
     Ok(engine.open_async(request).await?)
 }
@@ -129,7 +134,7 @@ pub async fn preview_open_test_pattern(
         source: SourceInfo::RENDERED,
         max_long_edge: max_long_edge.unwrap_or(DEFAULT_LONG_EDGE),
         space: display_space.unwrap_or_default().into(),
-        keep_original: false,
+        keep_original: None,
     };
     Ok(engine.open_async(request).await?)
 }
