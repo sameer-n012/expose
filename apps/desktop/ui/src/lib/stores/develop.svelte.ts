@@ -14,6 +14,8 @@
  *   `develop/history.svelte.ts`). The changes of one crop tool session are one
  *   step, which `commitCrop` adds. Undo, redo, and jump save like an edit, but
  *   they add no step.
+ * - The before and after view (`compareMode`, `compareSplit`) stays for the
+ *   next photo. An edit, undo, redo, or jump leaves the `before` mode.
  * - A late answer for an old photo is dropped (generation counter).
  * - The neutral picker and automatic tone ask the shell for values. An answer
  *   is applied to the settings of its arrival time, in one edit. It is dropped
@@ -21,6 +23,7 @@
  */
 import type { PhotoId } from '../catalog';
 import { getDevelopSettings, isCommandError, setDevelopSettings } from '../catalog';
+import { clampSplit, SPLIT_START, toggledMode, type CompareMode } from '../develop/compare';
 import {
   cropOf,
   flipCrop,
@@ -162,6 +165,10 @@ export class DevelopStore {
   /** True for a short time after the angle changed by keyboard (see `noteAngleKey`). */
   angleKeying = $state(false);
   #angleKeyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The before and after view. Crop mode shows `after` and keeps this value. */
+  compareMode = $state<CompareMode>('after');
+  /** The position of the split divider, `0..1` of the image width. */
+  compareSplit = $state(SPLIT_START);
   /** True while the neutral picker waits for a click on the preview. */
   wbPicking = $state(false);
   /** True while an automatic tone request runs. */
@@ -312,6 +319,37 @@ export class DevelopStore {
   }
 
   /**
+   * Sets the before and after view. No effect in crop mode or without loaded
+   * settings. The `before` mode ends the neutral picker, which works on the
+   * after image.
+   */
+  setCompareMode(mode: CompareMode): void {
+    if (this.settings === null || this.cropActive) {
+      return;
+    }
+    if (mode === 'before') {
+      this.cancelWbPicker();
+    }
+    this.compareMode = mode;
+  }
+
+  /** Turns a view on, or back to `after` (the `\`, `Y`, and `Shift+Y` keys). */
+  toggleCompare(mode: Exclude<CompareMode, 'after'>): void {
+    this.setCompareMode(toggledMode(this.compareMode, mode));
+  }
+
+  setCompareSplit(value: number): void {
+    this.compareSplit = clampSplit(value);
+  }
+
+  /** An edit must show its result: the `before` view goes back to `after`. */
+  #leaveBefore(): void {
+    if (this.compareMode === 'before') {
+      this.compareMode = 'after';
+    }
+  }
+
+  /**
    * Starts the neutral picker. It needs the settings and a preview session.
    * It ends the crop tool and keeps the crop. Returns false when it cannot
    * start.
@@ -321,6 +359,7 @@ export class DevelopStore {
       return false;
     }
     this.commitCrop();
+    this.#leaveBefore();
     this.wbPicking = true;
     return true;
   }
@@ -674,6 +713,7 @@ export class DevelopStore {
     this.cancelWbPicker();
     const document = move(history);
     if (document !== null) {
+      this.#leaveBefore();
       this.#apply(document);
     }
   }
@@ -712,6 +752,7 @@ export class DevelopStore {
    */
   #edit(next: DevelopDocument, label: string, mergeKey: string | null, ownCrop = false): void {
     const history = this.#history;
+    this.#leaveBefore();
     if (!this.#apply(next) || history === null) {
       return;
     }

@@ -24,6 +24,7 @@
   import DetailPanel from '../develop/DetailPanel.svelte';
   import DevelopHistoryPanel from '../develop/HistoryPanel.svelte';
   import { historyActions } from '../../lib/develop/historyActions';
+  import { compareActions } from '../../lib/develop/compareActions';
   import HistogramView from '../develop/HistogramView.svelte';
   import ResetAllPanel from '../develop/ResetAllPanel.svelte';
   import ToneCurvePanel from '../develop/ToneCurvePanel.svelte';
@@ -128,6 +129,8 @@
   $effect(() => registerActions(registry, toneActions(develop)));
   // Undo and redo of the develop settings.
   $effect(() => registerActions(registry, historyActions(develop)));
+  // The before and after view: `\`, `Y`, and `Shift+Y`.
+  $effect(() => registerActions(registry, compareActions(develop)));
   // The keys of the active tool. One effect for both tools: both use `Escape`,
   // so the keys of one must be removed before the keys of the other are added.
   $effect(() => {
