@@ -42,6 +42,29 @@ export function rustConst(path: string, name: string): number {
   return evaluate(match[1], `${path} ${name}`);
 }
 
+/**
+ * The table of `WhiteBalancePreset::temperature_tint`: lower-case preset name
+ * to `(temperature, tint)`.
+ */
+export function rustPresetTable(path: string): Record<string, { temperature: number; tint: number }> {
+  const body = /fn temperature_tint\(self\)[^{]*\{\s*match self \{([^}]*)\}/.exec(source(path))?.[1];
+  if (body === undefined) {
+    throw new Error(`${path}: temperature_tint not found. Update the test or the parser.`);
+  }
+  const table: Record<string, { temperature: number; tint: number }> = {};
+  for (const line of body.split('\n').map((text) => text.trim()).filter((text) => text !== '')) {
+    const arm = /^((?:Self::[A-Za-z]+\s*\|?\s*)+)=>\s*\(([^,]+),([^)]+)\),$/.exec(line);
+    if (arm === null || arm[1] === undefined || arm[2] === undefined || arm[3] === undefined) {
+      throw new Error(`${path}: cannot read the preset arm "${line}".`);
+    }
+    const value = { temperature: evaluate(arm[2], path), tint: evaluate(arm[3], path) };
+    for (const [, name = ''] of arm[1].matchAll(/Self::([A-Za-z]+)/g)) {
+      table[name.toLowerCase()] = value;
+    }
+  }
+  return table;
+}
+
 /** The bounds of `[pub] const NAME: RangeInclusive<f32> = a..=b;` in the Rust file at `path`. */
 export function rustRange(path: string, name: string): { min: number; max: number } {
   const match = new RegExp(`^\\s*(?:pub )?const ${name}: RangeInclusive<[a-z0-9]+> = ([^;]+?)\\.\\.=([^;]+);`, 'm').exec(source(path));

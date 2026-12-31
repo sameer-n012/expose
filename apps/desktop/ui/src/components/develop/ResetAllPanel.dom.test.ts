@@ -15,8 +15,10 @@ async function makeStore(): Promise<DevelopStore> {
   const api = {
     getSettings: vi.fn(async (_id: number) => initial),
     setSettings: vi.fn(async (_id: number, s: DevelopDocument) => s),
-    openPreview: vi.fn(async () => ({ session: 1, width: 4, height: 3 }) as never),
+    openPreview: vi.fn(async () => ({ session: 1, width: 4, height: 3, asShot: { temperature: 5200, tint: 4 } })),
     closePreview: vi.fn(async (_s: number) => undefined),
+    sampleWhiteBalance: vi.fn(),
+    autoTone: vi.fn(),
   };
   const store = new DevelopStore({
     library: { focusIndex: null, photoAt: () => undefined, selectedIds: [] },

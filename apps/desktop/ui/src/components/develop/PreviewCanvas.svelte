@@ -18,6 +18,10 @@
   and `overlay` draws on top of the image rect (the session aspect, scaled
   to fit, and zoomed out with the canvas for large angles). A request with the same session and the same settings as the
   last one is not sent again.
+
+  With `onpick` set, the cursor is a crosshair and a click on the image gives
+  the point as `0..1` of the last drawn frame. A click beside the image, or
+  before a frame is drawn, does nothing.
 -->
 <script lang="ts">
   import { onDestroy, untrack, type Snippet } from 'svelte';
@@ -25,6 +29,7 @@
   import {
     containRect,
     cropTransform,
+    pointInFrame,
     rotatedFitScale,
     scaleContent,
     type ScreenRect,
@@ -77,6 +82,8 @@
     padded?: boolean;
     /** Drawn over the image rect (in CSS pixels of the stage), when set. */
     overlay?: Snippet<[ScreenRect]> | undefined;
+    /** When set, a click on the image calls it with the point in `0..1` of the frame. */
+    onpick?: ((x: number, y: number) => void) | undefined;
   }
 
   let {
@@ -92,6 +99,7 @@
     geometry = null,
     padded = false,
     overlay,
+    onpick,
   }: Props = $props();
 
   let box: HTMLDivElement | undefined = $state();
@@ -148,12 +156,31 @@
     }
   }
 
+  /**
+   * The size of the frame on the canvas, or null before the first drawn frame
+   * of a session or of a geometry mode. Not reactive: only clicks read it.
+   */
+  let drawn: Size | null = null;
+
+  function pick(event: MouseEvent & { currentTarget: HTMLCanvasElement }): void {
+    if (onpick === undefined || drawn === null) {
+      return;
+    }
+    // Not the session size: with a crop the frame has another aspect ratio.
+    const rect = event.currentTarget.getBoundingClientRect();
+    const point = pointInFrame(rect, drawn, event.clientX - rect.left, event.clientY - rect.top);
+    if (point !== null) {
+      onpick(point.x, point.y);
+    }
+  }
+
   const presenter = new FramePresenter({
     context: getContext,
     mode: untrack(() => drawMode),
     space: untrack(() => displaySpace),
     onPresented: (event) => {
       message = null;
+      drawn = { width: event.frame.width, height: event.frame.height };
       noteFrameShape(event.frame.width, event.frame.height);
       onframe?.(event);
     },
@@ -209,6 +236,7 @@
       client.setSession(id);
       presenter.reset();
       frameShape = null;
+      drawn = null;
     }
     // Measure before the first request of the session, so that its
     // first frame already has the right size.
@@ -237,6 +265,8 @@
       // first, so that the first request of the new mode has it (the
       // client drops frames of requests with the old flag).
       frameShape = null;
+      // The canvas still shows a frame of the other mode: no picks on it.
+      drawn = null;
       updateTarget();
       client.setApplyGeometry(on);
     }
@@ -274,8 +304,12 @@
 
 <div class="preview" class:padded bind:this={box}>
   <div class="stage" bind:this={stage}>
+    <!-- A pick needs a point, so it has no keyboard form. The values also have sliders. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <canvas
       bind:this={canvas}
+      class:picking={onpick !== undefined}
+      onclick={pick}
       width={session?.width ?? 0}
       height={session?.height ?? 0}
       style:transform
@@ -327,6 +361,10 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+
+  .picking {
+    cursor: crosshair;
   }
 
   .overlay {

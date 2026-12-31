@@ -6,6 +6,7 @@ import {
   frameToScreen,
   nextOverlay,
   overlayLines,
+  pointInFrame,
   rotatedFitScale,
   scaleContent,
   screenToFrame,
@@ -112,6 +113,31 @@ describe('screen mapping', () => {
   it('converts a pointer move to normalized units', () => {
     expect(toNormalizedDelta(60, -20, { x: 100, y: 0, width: 600, height: 400 })).toEqual({ dx: 0.1, dy: -0.05 });
     expect(toNormalizedDelta(60, -20, { x: 0, y: 0, width: 0, height: 0 })).toEqual({ dx: 0, dy: 0 });
+  });
+});
+
+describe('pointInFrame', () => {
+  const box = { width: 400, height: 200 };
+
+  it('maps a tall frame between side bars', () => {
+    const tall = { width: 100, height: 200 }; // shown at x 150..250
+    expect(pointInFrame(box, tall, 150, 0)).toEqual({ x: 0, y: 0 });
+    expect(pointInFrame(box, tall, 225, 50)).toEqual({ x: 0.75, y: 0.25 });
+    expect(pointInFrame(box, tall, 250, 200)).toEqual({ x: 1, y: 1 });
+    expect(pointInFrame(box, tall, 149, 100)).toBeNull();
+    expect(pointInFrame(box, tall, 251, 100)).toBeNull();
+  });
+
+  it('maps a wide frame between top and bottom bars', () => {
+    const wide = { width: 800, height: 200 }; // shown at y 50..150
+    expect(pointInFrame(box, wide, 100, 75)).toEqual({ x: 0.25, y: 0.25 });
+    expect(pointInFrame(box, wide, 100, 49)).toBeNull();
+    expect(pointInFrame(box, wide, 100, 151)).toBeNull();
+  });
+
+  it('gives null without a size', () => {
+    expect(pointInFrame({ width: 0, height: 0 }, box, 0, 0)).toBeNull();
+    expect(pointInFrame(box, { width: 0, height: 0 }, 1, 1)).toBeNull();
   });
 });
 

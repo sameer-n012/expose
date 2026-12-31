@@ -3,7 +3,7 @@
  * and error display. The transport is a fake; the 2D context is a stub,
  * because happy-dom has no canvas rendering.
  */
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DevelopSettingsJson, FrameTransport, RenderOptions } from '../../lib/develop/transport';
 import { makeFrameBody } from '../../test/frames';
@@ -46,7 +46,8 @@ function fakeTransport(result: (settings: DevelopSettingsJson) => Promise<ArrayB
   return { transport, render };
 }
 
-const session = { session: 1, width: 4, height: 3 };
+const asShot = { temperature: 5200, tint: 4 };
+const session = { session: 1, width: 4, height: 3, asShot };
 
 describe('PreviewCanvas', () => {
   it('requests a frame for the settings and draws it', async () => {
@@ -74,7 +75,7 @@ describe('PreviewCanvas', () => {
     } as DOMRect);
     vi.stubGlobal('devicePixelRatio', 2);
     const { transport, render: renderFrame } = fakeTransport(() => Promise.resolve(makeFrameBody(4, 3)));
-    const big = { session: 2, width: 2560, height: 1707 };
+    const big = { session: 2, width: 2560, height: 1707, asShot };
     render(PreviewCanvas, { session: big, settings: {}, transport });
     await waitFor(() => expect(renderFrame).toHaveBeenCalled());
     // 400 CSS px * 2 = 800 device px wide (the width limits) -> 896.
@@ -89,7 +90,7 @@ describe('PreviewCanvas', () => {
     vi.stubGlobal('devicePixelRatio', 2);
     // The shell returns a portrait crop frame (1:2) of a landscape session.
     const { transport, render: renderFrame } = fakeTransport(() => Promise.resolve(makeFrameBody(4, 8)));
-    const big = { session: 3, width: 2560, height: 1707 };
+    const big = { session: 3, width: 2560, height: 1707, asShot };
     const view = render(PreviewCanvas, { session: big, settings: {}, transport });
     // First frame: the session aspect. 400 * 2 = 800 px wide -> 896.
     await waitFor(() => expect(renderFrame).toHaveBeenCalledWith(3, {}, { longEdge: 896, applyGeometry: true }));
@@ -133,6 +134,37 @@ describe('PreviewCanvas', () => {
     expect(renderFrame).toHaveBeenLastCalledWith(1, { tone: { exposure: 0 } }, { longEdge: null, applyGeometry: false });
     const canvas = screen.getByLabelText('Develop preview') as HTMLCanvasElement;
     expect(canvas.style.transform).toBe('matrix(-1, 0, 0, 1, 0, 0)');
+  });
+
+  it('gives a click on the image as a point of the drawn frame, not of the session', async () => {
+    // A 4:3 session, a 200 x 200 canvas, and a portrait (1:2) crop frame:
+    // the image is at x 50..150.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 10,
+      top: 20,
+      width: 200,
+      height: 200,
+    } as DOMRect);
+    const { transport } = fakeTransport(() => Promise.resolve(makeFrameBody(4, 8)));
+    const onpick = vi.fn();
+    const view = render(PreviewCanvas, { session, settings: {}, transport, onpick });
+    const canvas = screen.getByLabelText('Develop preview');
+    expect(canvas.classList.contains('picking')).toBe(true);
+    // No frame yet.
+    await fireEvent.click(canvas, { clientX: 110, clientY: 120 });
+    expect(onpick).not.toHaveBeenCalled();
+    await waitFor(() => expect(putImageData).toHaveBeenCalled());
+
+    await fireEvent.click(canvas, { clientX: 85, clientY: 70 });
+    expect(onpick).toHaveBeenLastCalledWith(0.25, 0.25);
+    // In the letterbox (inside the session rect of 4:3, outside the frame).
+    await fireEvent.click(canvas, { clientX: 30, clientY: 120 });
+    expect(onpick).toHaveBeenCalledOnce();
+
+    await view.rerender({ session, settings: {}, transport, onpick: undefined });
+    expect(canvas.classList.contains('picking')).toBe(false);
+    await fireEvent.click(canvas, { clientX: 85, clientY: 70 });
+    expect(onpick).toHaveBeenCalledOnce();
   });
 
   it('requests nothing without a session', async () => {

@@ -18,6 +18,7 @@
   import ExportDialog from '../export/ExportDialog.svelte';
   import ExportProgress from '../export/ExportProgress.svelte';
   import { cropModeActions, cropToggleAction, registerActions } from '../../lib/develop/cropActions';
+  import { toneActions, wbPickerModeActions } from '../../lib/develop/toneActions';
   import BasicPanel from '../develop/BasicPanel.svelte';
   import CropPanel from '../develop/CropPanel.svelte';
   import DetailPanel from '../develop/DetailPanel.svelte';
@@ -121,11 +122,18 @@
 
   // The crop tool: `R` always; Enter, Esc, O, and X only while it is active.
   $effect(() => registry.register(cropToggleAction(develop)));
+  // The neutral picker `W` and automatic tone `Mod+U`: always.
+  $effect(() => registerActions(registry, toneActions(develop)));
+  // The keys of the active tool. One effect for both tools: both use `Escape`,
+  // so the keys of one must be removed before the keys of the other are added.
   $effect(() => {
-    if (!develop.cropActive) {
-      return;
+    if (develop.cropActive) {
+      return registerActions(registry, cropModeActions(develop));
     }
-    return registerActions(registry, cropModeActions(develop));
+    if (develop.wbPicking) {
+      return registerActions(registry, wbPickerModeActions(develop));
+    }
+    return;
   });
 
   // `Mod+Shift+R` resets all develop settings (a no-op at defaults).

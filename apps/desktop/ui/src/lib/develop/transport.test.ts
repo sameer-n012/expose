@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TRANSPORT,
   TRANSPORT_STORAGE_KEY,
+  autoTonePreview,
   closePreview,
+  sampleWhiteBalance,
   ipcTransport,
   openPreview,
   previewSchemeBase,
@@ -68,6 +70,19 @@ describe('commands', () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     await closePreview(1);
     expect(invoke).toHaveBeenCalledWith('preview_close', { session: 1 });
+  });
+
+  it('the white balance sample and automatic tone send the session and settings', async () => {
+    vi.mocked(invoke).mockResolvedValue({});
+    await sampleWhiteBalance(3, { version: 1 }, 0.25, 0.5);
+    expect(invoke).toHaveBeenLastCalledWith('preview_sample_white_balance', {
+      session: 3,
+      settings: { version: 1 },
+      x: 0.25,
+      y: 0.5,
+    });
+    await autoTonePreview(3, { version: 1 });
+    expect(invoke).toHaveBeenLastCalledWith('preview_auto_tone', { session: 3, settings: { version: 1 } });
   });
 });
 

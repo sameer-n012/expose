@@ -8,11 +8,11 @@
  * impls), and the slider `step` values (UI only).
  */
 import { describe, expect, it } from 'vitest';
-import { rustConst, rustRange } from '../test/rustConst';
+import { rustConst, rustPresetTable, rustRange } from '../test/rustConst';
 import { CROP_ANGLE_RANGE } from './develop/crop';
 import { MAX_CURVE_POINTS } from './develop/curve';
 import { MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE } from './develop/size';
-import { RANGES, SHARPEN_RANGES } from './develop/settings';
+import { RANGES, SHARPEN_RANGES, WHITE_BALANCE_PRESETS } from './develop/settings';
 import { MAX_SIZE, MAX_SPACING, MIN_SIZE, MIN_SPACING } from './editor/brush';
 import { MAX_FLOOD_TOLERANCE } from './editor/flood';
 import { MAX_GRADIENT_STOPS } from './editor/gradient';
@@ -84,6 +84,10 @@ describe('develop slider ranges', () => {
     same(SHARPEN_RANGES.radius, 'SHARPEN_RADIUS');
     same(SHARPEN_RANGES.detail, 'SHARPEN_DETAIL');
     same(SHARPEN_RANGES.masking, 'SHARPEN_MASKING');
+  });
+
+  it('match the white balance presets', () => {
+    expect(WHITE_BALANCE_PRESETS).toEqual(rustPresetTable(DEVELOP));
   });
 
   it('match the curve point limit', () => {

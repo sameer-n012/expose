@@ -11,6 +11,9 @@
  * - `flush` runs when the photo changes, when the module changes, and when
  *   the view is destroyed. Saves run one after the other.
  * - A late answer for an old photo is dropped (generation counter).
+ * - The neutral picker and automatic tone ask the shell for values. An answer
+ *   is applied to the settings of its arrival time, in one edit. It is dropped
+ *   when the session was closed (a request counter for each).
  */
 import type { PhotoId } from '../catalog';
 import { getDevelopSettings, isCommandError, setDevelopSettings } from '../catalog';
@@ -34,8 +37,11 @@ import { identityCurve, type CurveChannel, type CurvePoint } from '../develop/cu
 import type { Histogram } from '../develop/histogram';
 import { isAtDefaults, resetEverything } from '../develop/resetAll';
 import {
+  effectiveWhiteBalance,
   RANGES,
   SHARPEN_RANGES,
+  withAutoTone,
+  withCustomValues,
   withCurve,
   resetBasic,
   resetSharpenKey,
@@ -45,11 +51,21 @@ import {
   withSharpening,
   withSlider,
   withWhiteBalanceMode,
+  type AutoToneValues,
   type DevelopDocument,
+  type PresetName,
   type SharpenKey,
   type SliderKey,
+  type WhiteBalanceValues,
 } from '../develop/settings';
-import { closePreview, openPreview, type SessionInfo } from '../develop/transport';
+import {
+  autoTonePreview,
+  closePreview,
+  openPreview,
+  sampleWhiteBalance,
+  type SessionInfo,
+  type WhiteBalanceSample,
+} from '../develop/transport';
 import { bumpThumbnailRevision } from '../library/thumbnailRevisions.svelte';
 import type { LibraryStore } from './library.svelte';
 import type { ModuleStore } from './modules.svelte';
@@ -67,6 +83,8 @@ export interface DevelopApi {
   setSettings(photoId: PhotoId, settings: DevelopDocument): Promise<DevelopDocument>;
   openPreview(photoId: PhotoId): Promise<SessionInfo>;
   closePreview(session: number): Promise<void>;
+  sampleWhiteBalance(session: number, settings: DevelopDocument, x: number, y: number): Promise<WhiteBalanceSample>;
+  autoTone(session: number, settings: DevelopDocument): Promise<AutoToneValues>;
 }
 
 const REAL_API: DevelopApi = {
@@ -74,6 +92,8 @@ const REAL_API: DevelopApi = {
   setSettings: setDevelopSettings,
   openPreview: (photoId) => openPreview(photoId),
   closePreview,
+  sampleWhiteBalance,
+  autoTone: autoTonePreview,
 };
 
 export interface DevelopStoreOptions {
@@ -111,6 +131,14 @@ export class DevelopStore {
   /** True for a short time after the angle changed by keyboard (see `noteAngleKey`). */
   angleKeying = $state(false);
   #angleKeyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True while the neutral picker waits for a click on the preview. */
+  wbPicking = $state(false);
+  /** True while an automatic tone request runs. */
+  autoToneBusy = $state(false);
+  /** The number of the newest pick request. An older answer is dropped. */
+  #pickRequest = 0;
+  /** The number of the newest automatic tone request. */
+  #autoRequest = 0;
 
   readonly #library: DevelopStoreOptions['library'];
   readonly #modules: DevelopStoreOptions['modules'];
@@ -213,20 +241,117 @@ export class DevelopStore {
     }
     const range = key === 'temperature' || key === 'tint' || key === 'exposure' ? RANGES[key] : RANGES.tone;
     const clamped = Math.min(range.max, Math.max(range.min, value));
-    this.#edit(withSlider(current, key, clamped));
+    this.#edit(withSlider(current, key, clamped, this.#asShot));
   }
 
-  /** Sets the white balance mode. */
-  setWhiteBalanceMode(mode: 'as_shot' | 'custom'): void {
+  /** The white balance that applies to the image, or null without settings. */
+  get whiteBalance(): WhiteBalanceValues | null {
+    return this.settings === null ? null : effectiveWhiteBalance(this.settings, this.#asShot);
+  }
+
+  get #asShot(): WhiteBalanceValues | null {
+    return this.session?.asShot ?? null;
+  }
+
+  /** Sets the white balance mode: as shot, custom, or a preset. */
+  setWhiteBalanceMode(mode: 'as_shot' | 'custom' | PresetName): void {
     if (this.settings !== null) {
-      this.#edit(withWhiteBalanceMode(this.settings, mode));
+      this.#edit(withWhiteBalanceMode(this.settings, mode, this.#asShot));
     }
   }
 
-  /** Sets one slider to its identity value. */
+  /** Sets one slider to its identity value (white balance: as shot). */
   resetSlider(key: SliderKey): void {
     if (this.settings !== null) {
-      this.#edit(resetSlider(this.settings, key));
+      this.#edit(resetSlider(this.settings, key, this.#asShot));
+    }
+  }
+
+  /**
+   * Starts the neutral picker. It needs the settings and a preview session.
+   * It ends the crop tool and keeps the crop. Returns false when it cannot
+   * start.
+   */
+  startWbPicker(): boolean {
+    if (this.settings === null || this.session === null) {
+      return false;
+    }
+    this.commitCrop();
+    this.wbPicking = true;
+    return true;
+  }
+
+  /** Ends the neutral picker. The answer of a waiting request is dropped. */
+  cancelWbPicker(): void {
+    this.wbPicking = false;
+    this.#pickRequest++;
+  }
+
+  /** Starts or ends the neutral picker (the `W` key). */
+  toggleWbPicker(): void {
+    if (this.wbPicking) {
+      this.cancelWbPicker();
+    } else {
+      this.startWbPicker();
+    }
+  }
+
+  /**
+   * Makes the point `(x, y)` of the displayed frame (`0..1`) neutral. On
+   * success the picker ends; on an error it stays, so the user can click
+   * again.
+   */
+  async pickWhiteBalance(x: number, y: number): Promise<void> {
+    const session = this.session;
+    const settings = this.settings;
+    const inside = x >= 0 && x <= 1 && y >= 0 && y <= 1;
+    if (!this.wbPicking || session === null || settings === null || !inside) {
+      return;
+    }
+    const request = ++this.#pickRequest;
+    let sample: WhiteBalanceSample;
+    try {
+      sample = await this.#api.sampleWhiteBalance(session.session, settings, x, y);
+    } catch (error: unknown) {
+      if (request === this.#pickRequest) {
+        this.#toasts.error('The white balance could not be picked.', error);
+      }
+      return;
+    }
+    const current = this.settings;
+    if (request !== this.#pickRequest || current === null) {
+      return;
+    }
+    this.#edit(withCustomValues(current, sample));
+    this.cancelWbPicker();
+    if (sample.clamped) {
+      this.#toasts.info('The picked color is not near neutral.');
+    }
+  }
+
+  /** Sets the six tone values from the image. No effect while a request runs. */
+  async autoTone(): Promise<void> {
+    const session = this.session;
+    const settings = this.settings;
+    if (this.autoToneBusy || session === null || settings === null) {
+      return;
+    }
+    const request = ++this.#autoRequest;
+    this.autoToneBusy = true;
+    try {
+      const auto = await this.#api.autoTone(session.session, settings);
+      if (request === this.#autoRequest && this.settings !== null) {
+        this.#edit(withAutoTone(this.settings, auto));
+      }
+    } catch (error: unknown) {
+      if (request === this.#autoRequest) {
+        this.#toasts.error('The automatic tone failed.', error);
+      }
+    } finally {
+      // A newer request (of another session) owns the flag.
+      if (request === this.#autoRequest) {
+        this.autoToneBusy = false;
+      }
     }
   }
 
@@ -315,6 +440,7 @@ export class DevelopStore {
     }
     const present = 'crop' in this.settings;
     this.#cropOnEnter = { present, value: this.settings['crop'] };
+    this.cancelWbPicker();
     this.cropActive = true;
     return true;
   }
@@ -484,6 +610,10 @@ export class DevelopStore {
   }
 
   #closeSession(): void {
+    // Requests of this session are no longer valid.
+    this.cancelWbPicker();
+    this.#autoRequest++;
+    this.autoToneBusy = false;
     const session = this.session;
     this.session = null;
     this.histogram = null;

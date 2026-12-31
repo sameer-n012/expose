@@ -23,11 +23,13 @@ async function makeStore(session = true): Promise<DevelopStore> {
     getSettings: async () => INITIAL,
     setSettings: vi.fn(async (_id, s) => s),
     openPreview: session
-      ? async () => ({ session: 1, ...SIZE })
+      ? async () => ({ session: 1, ...SIZE, asShot: { temperature: 5200, tint: 4 } })
       : async () => {
           throw new Error('no preview');
         },
     closePreview: async () => undefined,
+    sampleWhiteBalance: vi.fn(),
+    autoTone: vi.fn(),
   };
   const store = new DevelopStore({
     library: { focusIndex: null, photoAt: () => undefined, selectedIds: [] },

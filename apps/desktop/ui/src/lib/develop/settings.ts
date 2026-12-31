@@ -137,19 +137,95 @@ export function sliderValue(doc: DevelopDocument, key: SliderKey): number {
   return doc.tone[key];
 }
 
-/** Returns a copy of `doc` with one slider changed. A white balance slider sets the mode to custom. */
-export function withSlider(doc: DevelopDocument, key: SliderKey, value: number): DevelopDocument {
+/** A color temperature (kelvin) and a tint. */
+export interface WhiteBalanceValues {
+  readonly temperature: number;
+  readonly tint: number;
+}
+
+/** The six values that automatic tone sets. */
+export type AutoToneValues = Readonly<Record<'exposure' | ToneKey, number>>;
+
+export const PRESET_NAMES = ['daylight', 'cloudy', 'shade', 'tungsten', 'fluorescent', 'flash'] as const;
+export type PresetName = (typeof PRESET_NAMES)[number];
+
+/**
+ * The values of the presets. Keep them equal to
+ * `WhiteBalancePreset::temperature_tint` in `crates/expose-core/src/develop.rs`.
+ * `lib/rustConstants.test.ts` checks them.
+ */
+export const WHITE_BALANCE_PRESETS: Readonly<Record<PresetName, WhiteBalanceValues>> = {
+  daylight: { temperature: 5500, tint: 0 },
+  cloudy: { temperature: 6500, tint: 0 },
+  shade: { temperature: 7500, tint: 0 },
+  tungsten: { temperature: 2850, tint: 0 },
+  fluorescent: { temperature: 3800, tint: 10 },
+  flash: { temperature: 5500, tint: 0 },
+};
+
+/** The preset of a document, or null (another mode, or a preset that this UI does not know). */
+export function presetName(doc: DevelopDocument): PresetName | null {
+  const mode = doc.white_balance.mode;
+  if (typeof mode === 'string') {
+    return null;
+  }
+  return PRESET_NAMES.find((name) => name === mode.preset) ?? null;
+}
+
+/**
+ * The white balance that applies to the image: as shot gives `asShot` (the
+ * stored values without it), a known preset gives its table values, and
+ * custom or an unknown preset gives the stored values.
+ */
+export function effectiveWhiteBalance(doc: DevelopDocument, asShot: WhiteBalanceValues | null): WhiteBalanceValues {
+  const stored = { temperature: doc.white_balance.temperature, tint: doc.white_balance.tint };
+  if (doc.white_balance.mode === 'as_shot') {
+    return asShot ?? stored;
+  }
+  const preset = presetName(doc);
+  return preset === null ? stored : WHITE_BALANCE_PRESETS[preset];
+}
+
+/**
+ * Returns a copy of `doc` in mode custom. From another mode it first copies
+ * both effective values, so that the image does not change.
+ */
+function toCustom(doc: DevelopDocument, asShot: WhiteBalanceValues | null): DevelopDocument {
+  return doc.white_balance.mode === 'custom' ? doc : withCustomValues(doc, effectiveWhiteBalance(doc, asShot));
+}
+
+function clampTo(range: { readonly min: number; readonly max: number }, value: number): number {
+  return Math.min(range.max, Math.max(range.min, value));
+}
+
+/**
+ * Returns a copy of `doc` with one slider changed. A white balance slider
+ * sets the mode to custom; the other white balance value keeps its effective
+ * value.
+ */
+export function withSlider(
+  doc: DevelopDocument,
+  key: SliderKey,
+  value: number,
+  asShot: WhiteBalanceValues | null = null,
+): DevelopDocument {
   if (key === 'temperature' || key === 'tint') {
-    return { ...doc, white_balance: { ...doc.white_balance, mode: 'custom', [key]: value } };
+    const custom = toCustom(doc, asShot);
+    return { ...custom, white_balance: { ...custom.white_balance, [key]: value } };
   }
   return { ...doc, tone: { ...doc.tone, [key]: value } };
 }
 
-/** Returns a copy of `doc` with the white balance mode changed. */
+/** Returns a copy of `doc` with the white balance mode changed. Custom copies the effective values. */
 export function withWhiteBalanceMode(
   doc: DevelopDocument,
-  mode: 'as_shot' | 'custom',
+  choice: 'as_shot' | 'custom' | PresetName,
+  asShot: WhiteBalanceValues | null = null,
 ): DevelopDocument {
+  if (choice === 'custom') {
+    return toCustom(doc, asShot);
+  }
+  const mode: WhiteBalanceMode = choice === 'as_shot' ? choice : { preset: choice };
   return { ...doc, white_balance: { ...doc.white_balance, mode } };
 }
 
@@ -172,14 +248,48 @@ export const DEFAULTS: Readonly<Record<SliderKey, number>> = {
 };
 
 /**
- * Returns a copy of `doc` with one slider at its identity value. Resetting
- * a white balance slider does not change the mode.
+ * Returns a copy of `doc` with one slider at its identity value. The identity
+ * value of a white balance slider is the as-shot value, in mode custom. In
+ * as-shot mode the slider already has it, and without `asShot` it is not
+ * known: the document then stays as it is.
  */
-export function resetSlider(doc: DevelopDocument, key: SliderKey): DevelopDocument {
+export function resetSlider(doc: DevelopDocument, key: SliderKey, asShot: WhiteBalanceValues | null = null): DevelopDocument {
   if (key === 'temperature' || key === 'tint') {
-    return { ...doc, white_balance: { ...doc.white_balance, [key]: DEFAULTS[key] } };
+    if (asShot === null || doc.white_balance.mode === 'as_shot') {
+      return doc;
+    }
+    return withSlider(doc, key, clampTo(RANGES[key], asShot[key]), asShot);
   }
   return { ...doc, tone: { ...doc.tone, [key]: DEFAULTS[key] } };
+}
+
+/** Returns a copy of `doc` with mode custom and the given white balance (clamped to the slider ranges). */
+export function withCustomValues(doc: DevelopDocument, values: WhiteBalanceValues): DevelopDocument {
+  return {
+    ...doc,
+    white_balance: {
+      ...doc.white_balance,
+      mode: 'custom',
+      temperature: clampTo(RANGES.temperature, values.temperature),
+      tint: clampTo(RANGES.tint, values.tint),
+    },
+  };
+}
+
+/** Returns a copy of `doc` with the six tone values replaced. Other fields stay. */
+export function withAutoTone(doc: DevelopDocument, auto: AutoToneValues): DevelopDocument {
+  return {
+    ...doc,
+    tone: {
+      ...doc.tone,
+      exposure: clampTo(RANGES.exposure, auto.exposure),
+      contrast: clampTo(RANGES.tone, auto.contrast),
+      highlights: clampTo(RANGES.tone, auto.highlights),
+      shadows: clampTo(RANGES.tone, auto.shadows),
+      whites: clampTo(RANGES.tone, auto.whites),
+      blacks: clampTo(RANGES.tone, auto.blacks),
+    },
+  };
 }
 
 /**

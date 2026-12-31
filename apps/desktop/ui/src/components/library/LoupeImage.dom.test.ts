@@ -40,7 +40,7 @@ const photo = { id: 5, fileName: 'a.jpg', fileModifiedMs: 1, captureTimeMs: null
 function makeApi(): LoupeApi {
   return {
     getSettings: vi.fn(async () => ({ version: 1 }) as unknown as DevelopDocument),
-    openPreview: vi.fn(async () => ({ session: 1, width: 4, height: 3 }) as never),
+    openPreview: vi.fn(async () => ({ session: 1, width: 4, height: 3, asShot: { temperature: 5200, tint: 4 } })),
     closePreview: vi.fn(async () => undefined),
   };
 }

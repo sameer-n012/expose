@@ -115,7 +115,7 @@ export class FakeCatalog {
         this.developSettings.set(args['photoId'] as number, args['settings']);
         return args['settings'];
       case 'preview_open':
-        return { session: 1, width: 4, height: 3 };
+        return { session: 1, width: 4, height: 3, asShot: { temperature: 5200, tint: 4 } };
       case 'preview_close':
         return undefined;
       case 'export_start':
