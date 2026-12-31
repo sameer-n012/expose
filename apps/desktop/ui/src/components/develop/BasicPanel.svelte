@@ -13,9 +13,9 @@
     RANGES,
     sliderValue,
     TONE_KEYS,
-    type PresetName,
     type SliderKey,
   } from '../../lib/develop/settings';
+  import { PRESET_LABELS, SLIDER_LABELS } from '../../lib/develop/historyLabels';
   import type { DevelopStore } from '../../lib/stores/develop.svelte';
   import SliderRow from './SliderRow.svelte';
 
@@ -28,21 +28,6 @@
   const settings = $derived(develop.settings);
   /** The select value: a mode, a known preset, or `preset` (unknown preset). */
   const choice = $derived(settings === null ? 'as_shot' : (presetName(settings) ?? modeName(settings)));
-  const PRESET_LABELS: Readonly<Record<PresetName, string>> = {
-    daylight: 'Daylight',
-    cloudy: 'Cloudy',
-    shade: 'Shade',
-    tungsten: 'Tungsten',
-    fluorescent: 'Fluorescent',
-    flash: 'Flash',
-  };
-  const TONE_LABELS: Readonly<Record<(typeof TONE_KEYS)[number], string>> = {
-    contrast: 'Contrast',
-    highlights: 'Highlights',
-    shadows: 'Shadows',
-    whites: 'Whites',
-    blacks: 'Blacks',
-  };
 
   function value(key: SliderKey): number {
     if (settings === null) {
@@ -119,7 +104,7 @@
     />
     {#each TONE_KEYS as key (key)}
       <SliderRow
-        label={TONE_LABELS[key]}
+        label={SLIDER_LABELS[key]}
         value={value(key)}
         {...RANGES.tone}
         disabled={settings === null}

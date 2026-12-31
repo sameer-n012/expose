@@ -12,7 +12,8 @@ export const PANEL_SECTIONS: Readonly<Record<ModuleId, Readonly<Record<Side, rea
     right: ['Histogram', 'Quick develop', 'Keywords', 'Metadata'],
   },
   develop: {
-    left: ['Navigator', 'Presets', 'Snapshots', 'History'],
+    // The History panel (AppShell) shows below these sections.
+    left: ['Navigator', 'Presets', 'Snapshots'],
     // The Histogram, Crop, Basic, Tone curve, and Detail panels (AppShell) show above these.
     right: ['Color', 'Optics'],
   },

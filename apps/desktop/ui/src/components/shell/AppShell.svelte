@@ -22,6 +22,8 @@
   import BasicPanel from '../develop/BasicPanel.svelte';
   import CropPanel from '../develop/CropPanel.svelte';
   import DetailPanel from '../develop/DetailPanel.svelte';
+  import DevelopHistoryPanel from '../develop/HistoryPanel.svelte';
+  import { historyActions } from '../../lib/develop/historyActions';
   import HistogramView from '../develop/HistogramView.svelte';
   import ResetAllPanel from '../develop/ResetAllPanel.svelte';
   import ToneCurvePanel from '../develop/ToneCurvePanel.svelte';
@@ -124,6 +126,8 @@
   $effect(() => registry.register(cropToggleAction(develop)));
   // The neutral picker `W` and automatic tone `Mod+U`: always.
   $effect(() => registerActions(registry, toneActions(develop)));
+  // Undo and redo of the develop settings.
+  $effect(() => registerActions(registry, historyActions(develop)));
   // The keys of the active tool. One effect for both tools: both use `Escape`,
   // so the keys of one must be removed before the keys of the other are added.
   $effect(() => {
@@ -203,7 +207,10 @@
         {#if id === 'library' && side === 'left'}
           <FolderPanel {library} />
         {/if}
-        {#if id === 'develop' && side === 'right'}
+        {#if id === 'develop' && side === 'left'}
+          <PanelSections sections={PANEL_SECTIONS.develop.left} />
+          <DevelopHistoryPanel {develop} />
+        {:else if id === 'develop' && side === 'right'}
           <HistogramView histogram={develop.histogram} />
           <CropPanel {develop} />
           <BasicPanel {develop} />
