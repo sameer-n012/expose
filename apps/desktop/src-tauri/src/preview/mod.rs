@@ -24,15 +24,20 @@
 //!
 //! The [`analysis`] module calculates values for the develop sliders (white
 //! balance and automatic tone) from the session source, on the CPU.
+//!
+//! The [`region`] module renders one region of the full-resolution develop
+//! result (`preview_render_region` command), for the 1:1 zoom.
 
 pub mod analysis;
 pub mod engine;
 pub mod frame;
+pub mod region;
 
 pub use analysis::{TemperatureTint, WhiteBalanceSample};
 pub use engine::{
     CROP_BASE_LONG_EDGE, DEFAULT_LONG_EDGE, Frame, FrameFormat, INPUT_STEP, MAX_LONG_EDGE,
-    MIN_LONG_EDGE, OpenRequest, PreviewEngine, PreviewError, RenderRequest, SessionId, SessionInfo,
-    effective_long_edge, input_long_edge, test_pattern,
+    MIN_LONG_EDGE, OpenRequest, OriginalTicket, PreviewEngine, PreviewError, RenderRequest,
+    SessionId, SessionInfo, effective_long_edge, input_long_edge, test_pattern,
 };
 pub use frame::{FRAME_HEADER_BYTES, FRAME_MAGIC, FrameHeader, FrameTimings};
+pub use region::{MAX_REGION_SIDE, REGION_HEADER_BYTES, RegionFrame, RegionRequest};

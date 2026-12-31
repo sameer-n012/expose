@@ -20,6 +20,12 @@
 //! coalesce. They run in order, before a waiting frame request. The sample
 //! and automatic tone jobs use the CPU only (see [`super::analysis`]).
 //!
+//! Region requests (see [`super::region`]) have their own waiting slot with
+//! the same rule: a newer region request replaces the waiting one. A region
+//! request never replaces a frame request, and a frame request never
+//! replaces a region request. When both slots have a request, the thread
+//! takes them in turn, so neither kind can block the other.
+//!
 //! # Pipelining
 //!
 //! The UI client keeps up to two frame requests in flight. While the UI
@@ -45,6 +51,26 @@
 //! about 180 MB of CPU memory (`f32` RGBA). The GPU view at 2560 px uses
 //! about 160 MB (two `rgba32float` images and one `rgba8unorm` image); a
 //! view for a strong crop can grow to the base size (about 400 MB).
+//!
+//! # Originals
+//!
+//! An open with [`OpenRequest::keep_original`] also keeps the full-size
+//! source in CPU memory, for region requests (about 380 MB for 24
+//! megapixels). If the source is not larger than the base, the base is the
+//! original, and there is no second copy. At most one session keeps an
+//! original: such an open first drops the original of all other sessions.
+//! These sessions stay open for frames, but their region requests then fail
+//! with [`PreviewError::NoOriginal`]. The drop occurs before the new session
+//! is made, so it also applies when the open then fails.
+//!
+//! A slow decode can make an older open arrive after a newer one. Thus each
+//! caller takes an [`OriginalTicket`] before the decode. An open with an
+//! older ticket than the newest one does not keep its original, and does not
+//! drop the original of the newer session.
+//!
+//! The session with the original also keeps the GPU objects of the last
+//! region size (for 2560 x 1600 pixels: about 150 MB, or 420 MB with
+//! sharpening). They are freed together with the original or the session.
 //!
 //! # Frame size
 //!
@@ -84,6 +110,7 @@ use serde::{Deserialize, Serialize};
 
 use super::analysis::{self, TemperatureTint, WhiteBalanceSample};
 use super::frame::{FrameHeader, FrameTimings, rgba8_body_len};
+use super::region::{RegionFrame, RegionRequest, RegionView, render_region};
 use crate::error::{CommandError, ErrorKind};
 
 /// The default long edge of a preview, in pixels.
@@ -181,9 +208,10 @@ pub struct Frame {
 /// An error of the preview engine.
 #[derive(Debug, thiserror::Error)]
 pub enum PreviewError {
-    /// A newer frame request replaced this request before it started.
-    /// This is not a failure; the UI drops the request.
-    #[error("a newer frame request replaced this request")]
+    /// A newer request of the same kind (frame or region) replaced this
+    /// request before it started. This is not a failure; the UI drops the
+    /// request.
+    #[error("a newer request replaced this request")]
     Superseded,
     /// The session is not open (closed, or closed by a newer open).
     #[error("preview session {0} is not open")]
@@ -191,6 +219,12 @@ pub enum PreviewError {
     /// The requested preview size is not valid.
     #[error("the preview long edge {0} is not in 1..={MAX_LONG_EDGE}")]
     InvalidSize(u32),
+    /// The center or the size of a region request is not valid.
+    #[error("invalid region: {0}")]
+    InvalidRegion(String),
+    /// A region request for a session that does not keep its original.
+    #[error("preview session {0} does not keep the full-size image")]
+    NoOriginal(SessionId),
     /// The GPU context cannot be made.
     #[error("the GPU is not available: {0}")]
     GpuUnavailable(#[source] GpuError),
@@ -217,6 +251,8 @@ impl From<PreviewError> for CommandError {
             PreviewError::Superseded => ErrorKind::Superseded,
             PreviewError::SessionNotFound(_) => ErrorKind::NotFound,
             PreviewError::InvalidSize(_)
+            | PreviewError::InvalidRegion(_)
+            | PreviewError::NoOriginal(_)
             | PreviewError::WhiteBalanceSample(_)
             | PreviewError::Develop(DevelopError::Settings(_) | DevelopError::EmptyHistogram) => {
                 ErrorKind::InvalidInput
@@ -247,7 +283,16 @@ pub struct OpenRequest {
     pub max_long_edge: u32,
     /// The display color space of the frames.
     pub space: DisplaySpace,
+    /// A ticket keeps the full-size image in CPU memory, so that region
+    /// requests are possible (if no newer ticket was used). `None` does not
+    /// keep it. See "Originals" in the module docs.
+    pub keep_original: Option<OriginalTicket>,
 }
+
+/// The order of the opens that keep an original. A later ticket is larger.
+/// Get one from [`PreviewEngine::original_ticket`] before the decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OriginalTicket(u64);
 
 impl std::fmt::Debug for OpenRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -256,6 +301,7 @@ impl std::fmt::Debug for OpenRequest {
             .field("height", &self.image.height())
             .field("max_long_edge", &self.max_long_edge)
             .field("space", &self.space)
+            .field("keep_original", &self.keep_original)
             .finish_non_exhaustive()
     }
 }
@@ -361,10 +407,19 @@ struct RenderJob {
     reply: Reply<Frame>,
 }
 
+struct RegionJob {
+    request: RegionRequest,
+    reply: Reply<RegionFrame>,
+}
+
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
     render: Option<RenderJob>,
+    region: Option<RegionJob>,
+    /// The kind of the last taken slot, so that the thread takes the two
+    /// slots in turn.
+    last_was_region: bool,
     stop: bool,
 }
 
@@ -390,6 +445,8 @@ impl Shared {
 /// The preview engine. Keep one in the Tauri managed state.
 pub struct PreviewEngine {
     shared: Arc<Shared>,
+    /// See [`Self::original_ticket`].
+    next_ticket: AtomicU64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -419,6 +476,7 @@ impl PreviewEngine {
             .spawn(move || render_loop(&worker))?;
         Ok(Self {
             shared,
+            next_ticket: AtomicU64::new(0),
             thread: Some(thread),
         })
     }
@@ -429,6 +487,13 @@ impl PreviewEngine {
     /// of the same size use the same view.
     pub fn view_builds(&self) -> u64 {
         self.shared.view_builds.load(Ordering::Relaxed)
+    }
+
+    /// Returns the next ticket for [`OpenRequest::keep_original`]. Call it
+    /// before the decode, so that the tickets have the order of the user
+    /// requests and not the order in which the decodes end.
+    pub fn original_ticket(&self) -> OriginalTicket {
+        OriginalTicket(self.next_ticket.fetch_add(1, Ordering::Relaxed))
     }
 
     /// Queues a session open. `reply` gets the session size.
@@ -464,6 +529,44 @@ impl PreviewEngine {
         if let Some(old) = replaced {
             (old.reply)(Err(PreviewError::Superseded));
         }
+    }
+
+    /// Queues a region request. A waiting older region request gets
+    /// [`PreviewError::Superseded`] (see the module docs).
+    pub fn render_region(&self, request: RegionRequest, reply: Reply<RegionFrame>) {
+        let job = RegionJob { request, reply };
+        let replaced = {
+            let mut queue = self.shared.lock();
+            if queue.stop {
+                drop(queue);
+                (job.reply)(Err(stopped()));
+                return;
+            }
+            queue.region.replace(job)
+        };
+        self.shared.wake.notify_one();
+        // Reply outside the lock (see `render`).
+        if let Some(old) = replaced {
+            (old.reply)(Err(PreviewError::Superseded));
+        }
+    }
+
+    /// Requests a region of the full-resolution develop result and waits for
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// - [`PreviewError::Superseded`] when a newer region request replaced
+    ///   this one.
+    /// - [`PreviewError::SessionNotFound`], [`PreviewError::NoOriginal`],
+    ///   [`PreviewError::InvalidRegion`], and the develop errors.
+    pub async fn render_region_async(
+        &self,
+        request: RegionRequest,
+    ) -> Result<RegionFrame, PreviewError> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.render_region(request, reply_to(sender));
+        receive(receiver).await
     }
 
     /// Opens a session and waits for the result.
@@ -614,7 +717,9 @@ fn fail_job(job: Job, error: &PreviewError) {
 enum Work {
     Job(Job),
     Render(RenderJob),
-    Stop(Vec<Job>, Option<RenderJob>),
+    Region(RegionJob),
+    /// The requests that still wait. The box keeps the enum small.
+    Stop(Vec<Job>, Option<RenderJob>, Option<Box<RegionJob>>),
 }
 
 fn next_work(shared: &Shared) -> Work {
@@ -622,12 +727,21 @@ fn next_work(shared: &Shared) -> Work {
     loop {
         if queue.stop {
             let jobs = queue.jobs.drain(..).collect();
-            return Work::Stop(jobs, queue.render.take());
+            let region = queue.region.take().map(Box::new);
+            return Work::Stop(jobs, queue.render.take(), region);
         }
         if let Some(job) = queue.jobs.pop_front() {
             return Work::Job(job);
         }
+        // Both slots have a request: take the kind that did not run last.
+        if (queue.render.is_none() || !queue.last_was_region)
+            && let Some(region) = queue.region.take()
+        {
+            queue.last_was_region = true;
+            return Work::Region(region);
+        }
         if let Some(render) = queue.render.take() {
+            queue.last_was_region = false;
             return Work::Render(render);
         }
         queue = shared
@@ -706,6 +820,16 @@ impl View {
     }
 }
 
+/// The full-size source of a session.
+enum Original {
+    /// The session does not keep it.
+    Dropped,
+    /// The base has the full size, so it is the original.
+    Base,
+    /// A separate image that is larger than the base.
+    Image(WorkingImage),
+}
+
 struct Session {
     id: SessionId,
     /// The source, downsampled to the larger of the frame limit and
@@ -715,15 +839,26 @@ struct Session {
     frame_limit: u32,
     /// The size of the full-resolution source (display orientation).
     original: (u32, u32),
+    /// The full-size source, for region requests.
+    original_image: Original,
     /// The GPU view. `None` only after a failed resize; the next frame
     /// tries again.
     view: Option<View>,
+    /// The GPU objects of the last region size. `None` before the first
+    /// region request.
+    region_view: Option<RegionView>,
     space: DisplaySpace,
     source: SourceInfo,
     next_seq: u32,
 }
 
 impl Session {
+    /// Drops the original and the GPU objects that only regions use.
+    fn drop_original(&mut self) {
+        self.original_image = Original::Dropped;
+        self.region_view = None;
+    }
+
     /// Returns a view with a develop input of the size for `long_edge`.
     /// Makes a new view if the current view has another size (and adds
     /// one to `builds`); frees the old view first.
@@ -764,6 +899,8 @@ struct Renderer {
     /// Open sessions, the most recently used last.
     sessions: Vec<Session>,
     next_id: SessionId,
+    /// The newest ticket of an open that keeps an original.
+    newest_original: Option<OriginalTicket>,
     /// Shared with [`Shared::view_builds`].
     view_builds: Arc<AtomicU64>,
 }
@@ -786,17 +923,47 @@ impl Renderer {
             .ok_or(PreviewError::Internal("the GPU context is missing"))
     }
 
-    fn open(&mut self, request: &OpenRequest) -> Result<SessionInfo, PreviewError> {
+    /// Opens a session. Takes the request by value, so that the session can
+    /// keep the full-size image with no copy.
+    fn open(&mut self, request: OpenRequest) -> Result<SessionInfo, PreviewError> {
         if request.max_long_edge == 0 || request.max_long_edge > MAX_LONG_EDGE {
             return Err(PreviewError::InvalidSize(request.max_long_edge));
         }
         let as_shot = analysis::as_shot(&request.source)?;
+        self.gpu()?;
+        // `Some(ticket) > None`, so the first ticket always keeps.
+        let keep_original =
+            request.keep_original.is_some() && request.keep_original > self.newest_original;
+        if keep_original {
+            self.newest_original = request.keep_original;
+            // Only one session keeps an original. Free the old one before
+            // the new session needs memory.
+            self.sessions.iter_mut().for_each(Session::drop_original);
+        }
         let ctx = self.gpu()?;
-        let original = (request.image.width(), request.image.height());
-        let base = downsample_area(
-            &request.image,
-            request.max_long_edge.max(CROP_BASE_LONG_EDGE),
-        )?;
+        let image = request.image;
+        let original = (image.width(), image.height());
+        let base_long_edge = request.max_long_edge.max(CROP_BASE_LONG_EDGE);
+        let (base, original_image) =
+            if preview_size(original.0, original.1, base_long_edge)? == original {
+                // The image is the base: no downsample and no copy.
+                let kept = if keep_original {
+                    Original::Base
+                } else {
+                    Original::Dropped
+                };
+                (image, kept)
+            } else {
+                let base = downsample_area(&image, base_long_edge)?;
+                let kept = if keep_original {
+                    Original::Image(image)
+                } else {
+                    // Free the full-size image before the GPU upload.
+                    drop(image);
+                    Original::Dropped
+                };
+                (base, kept)
+            };
         let limit = preview_size(base.width(), base.height(), request.max_long_edge)?;
         let frame_limit = limit.0.max(limit.1);
         let view = View::new(ctx, &base, original, frame_limit, request.space)?;
@@ -816,7 +983,9 @@ impl Renderer {
             base,
             frame_limit,
             original,
+            original_image,
             view: Some(view),
+            region_view: None,
             space: request.space,
             source: request.source,
             next_seq: 0,
@@ -864,6 +1033,28 @@ impl Renderer {
     ) -> Result<BasicTone, PreviewError> {
         let session = Self::touch(&mut self.sessions, id)?;
         analysis::automatic_tone(&session.base, &session.source, settings)
+    }
+
+    fn render_region(&mut self, request: &RegionRequest) -> Result<RegionFrame, PreviewError> {
+        let session = Self::touch(&mut self.sessions, request.session)?;
+        let ctx = self
+            .gpu
+            .as_ref()
+            .ok_or(PreviewError::Internal("a session exists without a GPU"))?;
+        let image = match &session.original_image {
+            Original::Dropped => return Err(PreviewError::NoOriginal(session.id)),
+            Original::Base => &session.base,
+            Original::Image(image) => image,
+        };
+        let pipeline = Pipeline::new(&request.settings, &session.source)?;
+        render_region(
+            ctx,
+            &mut session.region_view,
+            image,
+            pipeline,
+            session.space,
+            request,
+        )
     }
 
     fn render(&mut self, job: &RenderJob) -> Result<Frame, PreviewError> {
@@ -929,9 +1120,12 @@ fn render_loop(shared: &Shared) {
     };
     loop {
         match next_work(shared) {
-            Work::Stop(jobs, render) => {
+            Work::Stop(jobs, render, region) => {
                 for job in jobs {
                     fail_job(job, &stopped());
+                }
+                if let Some(region) = region {
+                    (region.reply)(Err(stopped()));
                 }
                 if let Some(render) = render {
                     (render.reply)(Err(stopped()));
@@ -940,7 +1134,7 @@ fn render_loop(shared: &Shared) {
             }
             Work::Job(Job::Close(id)) => renderer.close(id),
             Work::Job(Job::Open(request, reply)) => {
-                let result = guarded(&mut renderer, |r| r.open(&request));
+                let result = guarded(&mut renderer, |r| r.open(request));
                 reply(result);
             }
             Work::Job(Job::SampleWhiteBalance {
@@ -961,6 +1155,13 @@ fn render_loop(shared: &Shared) {
             }) => {
                 let result = guarded(&mut renderer, |r| r.auto_tone(session, &settings));
                 reply(result);
+            }
+            Work::Region(job) => {
+                let result = guarded(&mut renderer, |r| r.render_region(&job.request));
+                if let Err(error) = &result {
+                    tracing::warn!(session = job.request.session, %error, "preview region failed");
+                }
+                (job.reply)(result);
             }
             Work::Render(job) => {
                 let result = guarded(&mut renderer, |r| r.render(&job));
@@ -1069,6 +1270,7 @@ mod tests {
             source: SourceInfo::RENDERED,
             max_long_edge,
             space: DisplaySpace::Srgb,
+            keep_original: None,
         };
         match pollster::block_on(engine.open_async(request)) {
             Ok(info) => Some((engine, info)),
@@ -1101,6 +1303,11 @@ mod tests {
         assert_eq!(kind(PreviewError::Superseded), ErrorKind::Superseded);
         assert_eq!(kind(PreviewError::SessionNotFound(3)), ErrorKind::NotFound);
         assert_eq!(kind(PreviewError::InvalidSize(0)), ErrorKind::InvalidInput);
+        assert_eq!(
+            kind(PreviewError::InvalidRegion("x".into())),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(kind(PreviewError::NoOriginal(1)), ErrorKind::InvalidInput);
         assert_eq!(
             kind(PreviewError::WhiteBalanceSample("x")),
             ErrorKind::InvalidInput
@@ -1252,6 +1459,7 @@ mod tests {
                 source: SourceInfo::RENDERED,
                 max_long_edge: edge,
                 space: DisplaySpace::DisplayP3,
+                keep_original: None,
             }))
         };
         assert!(matches!(open(0), Err(PreviewError::InvalidSize(0))));
@@ -1322,6 +1530,7 @@ mod tests {
         // An engine that has stopped answers at once.
         let engine = PreviewEngine {
             shared,
+            next_ticket: AtomicU64::new(0),
             thread: None,
         };
         let error = engine
@@ -1345,6 +1554,7 @@ mod tests {
                 wake: Condvar::new(),
                 view_builds: Arc::default(),
             }),
+            next_ticket: AtomicU64::new(0),
             thread: None,
         }
     }
@@ -1421,10 +1631,87 @@ mod tests {
                 Work::Job(Job::SampleWhiteBalance { .. }) => "sample".to_owned(),
                 Work::Job(Job::AutoTone { .. }) => "auto tone".to_owned(),
                 Work::Render(job) => format!("render {}", job.request.session),
+                Work::Region(job) => format!("region {}", job.request.session),
                 Work::Stop(..) => "stop".to_owned(),
             })
             .collect();
         assert_eq!(order, ["close 7", "close 8", "render 1"]);
+    }
+
+    fn region_request(session: SessionId) -> RegionRequest {
+        RegionRequest {
+            session,
+            settings: DevelopSettings::default(),
+            center: (0.5, 0.5),
+            size: (10, 10),
+        }
+    }
+
+    #[test]
+    fn region_slot_is_separate_and_holds_only_the_newest_request() {
+        let engine = engine_without_thread();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        engine.render(rgba8_request(9, None), Box::new(|_| panic!("replaced")));
+        for i in 0..3_u64 {
+            let sender = sender.clone();
+            engine.render_region(
+                region_request(i),
+                Box::new(move |result| drop(sender.send((i, result)))),
+            );
+        }
+        let replies: Vec<_> = receiver.try_iter().collect();
+        assert_eq!(replies.len(), 2);
+        for (expected, (i, result)) in (0_u64..).zip(&replies) {
+            assert_eq!(*i, expected);
+            assert!(matches!(result, Err(PreviewError::Superseded)));
+        }
+        let queue = engine.shared.lock();
+        let waiting = queue.region.as_ref().map(|job| job.request.session);
+        assert_eq!(waiting, Some(2));
+        let waiting = queue.render.as_ref().map(|job| job.request.session);
+        assert_eq!(waiting, Some(9));
+    }
+
+    #[test]
+    fn regions_and_frames_take_turns_after_the_jobs() {
+        let engine = engine_without_thread();
+        engine.close(7);
+        let order: Vec<&str> = (0..5)
+            .map(|_| {
+                // Both slots always have a request.
+                engine.render(rgba8_request(1, None), Box::new(drop));
+                engine.render_region(region_request(1), Box::new(drop));
+                match next_work(&engine.shared) {
+                    Work::Job(_) => "job",
+                    Work::Render(_) => "frame",
+                    Work::Region(_) => "region",
+                    Work::Stop(..) => "stop",
+                }
+            })
+            .collect();
+        assert_eq!(order, ["job", "region", "frame", "region", "frame"]);
+    }
+
+    #[test]
+    fn shutdown_answers_a_waiting_region_request() {
+        let engine = engine_without_thread();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let late = sender.clone();
+        engine.render_region(
+            region_request(1),
+            Box::new(move |result| drop(sender.send(result))),
+        );
+        engine.shared.lock().stop = true;
+        render_loop(&engine.shared);
+        let result = receiver.try_recv().unwrap();
+        assert!(matches!(result, Err(PreviewError::Stopped(_))));
+        // A request after the shutdown is answered at once.
+        engine.render_region(
+            region_request(1),
+            Box::new(move |result| drop(late.send(result))),
+        );
+        let result = receiver.try_recv().unwrap();
+        assert!(matches!(result, Err(PreviewError::Stopped(_))));
     }
 
     #[test]

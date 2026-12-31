@@ -1,7 +1,7 @@
 //! The develop pipeline: settings to stages, and the CPU reference.
 
 use expose_core::CoreError;
-use expose_core::buffer::{Rgba, WorkingImage};
+use expose_core::buffer::{Rect, Rgba, WorkingImage};
 use expose_core::color::{Chromaticity, Mat3, TransferFunction, luminance, mul_vec_f32};
 use expose_core::develop::{DevelopSettings, NormalizedRect};
 use expose_gpu::{GpuContext, GpuImage, ImageFormat};
@@ -343,6 +343,33 @@ impl Pipeline {
         }
         let geometry = self.geometry(source_width, source_height)?;
         Ok((!geometry.is_identity()).then_some(geometry))
+    }
+
+    /// Returns the geometry result for only the rectangle `region` of the
+    /// develop output ([`Self::output_size`] for the size of `image`).
+    /// `image` is the full source. Only the region is copied.
+    ///
+    /// The result is the input of the later stages for this region: turn the
+    /// geometry off ([`Self::set_apply_geometry`]) and run the full develop
+    /// on it. The tone stages are per pixel, but sharpening reads neighbour
+    /// pixels. Thus, when sharpening is active, `region` must include
+    /// [`SHARPEN_MARGIN`](crate::sharpen::SHARPEN_MARGIN) more pixels on each
+    /// side (limited to the output), and the caller must cut them off after
+    /// the develop.
+    ///
+    /// # Errors
+    ///
+    /// [`DevelopError::Core`] with [`CoreError::InvalidRect`] when `region`
+    /// is empty or not fully inside the output.
+    pub fn develop_region_input(
+        &self,
+        image: &WorkingImage,
+        region: Rect,
+    ) -> DevelopResult<WorkingImage> {
+        match self.active_geometry(image.width(), image.height())? {
+            Some(geometry) => geometry.apply_region_cpu(image, region),
+            None => Ok(image.crop(region)?),
+        }
     }
 
     /// Runs the full develop on the CPU: geometry, then the tone stages,

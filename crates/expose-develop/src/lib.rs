@@ -58,6 +58,13 @@
 //! [`Pipeline::apply_cpu`], [`Pipeline::render_cpu`], and
 //! [`Pipeline::render_gpu`] run stages 1 to 5 only (the tone stages).
 //!
+//! # One region of the result
+//!
+//! [`Pipeline::develop_region_input`] gives the geometry result for only a
+//! rectangle of the output. Run the later stages on it (geometry off) to
+//! get a part of the full-size result with no full-size develop. When
+//! sharpening is active, include [`SHARPEN_MARGIN`] pixels on each side.
+//!
 //! # Scene-referred values
 //!
 //! No stage clips. Values below 0.0 and above 1.0 pass through all stages.
@@ -131,7 +138,7 @@ pub use gpu_stages::{
 };
 pub use pipeline::{Pipeline, Stage};
 pub use preview::{PreviewRenderer, downsample_area, preview_size, render_preview};
-pub use sharpen::Sharpener;
+pub use sharpen::{SHARPEN_MARGIN, Sharpener};
 pub use source::{SourceInfo, SourceWhite, chromaticity_to_temperature_tint};
 
 /// The name of this crate.
