@@ -242,7 +242,12 @@ export class DevelopStore {
     this.status = 'loading';
     const [settings, session] = await Promise.allSettled([
       // `async` wrappers: a synchronous throw of an API call becomes a rejection.
-      (async () => this.#api.getSettings(photoId))(),
+      (async () => {
+        // A quick return to a photo must not load the settings from before
+        // its last save. `flushed` never rejects (`#save` shows the error).
+        await flushed;
+        return this.#api.getSettings(photoId);
+      })(),
       (async () => this.#api.openPreview(photoId))(),
     ]);
     if (generation !== this.#generation) {
