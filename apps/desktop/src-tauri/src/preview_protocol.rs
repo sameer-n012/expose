@@ -176,6 +176,8 @@ pub fn status_of(error: &PreviewError) -> StatusCode {
         PreviewError::SessionNotFound(_) => StatusCode::NOT_FOUND,
         PreviewError::Superseded => StatusCode::CONFLICT,
         PreviewError::InvalidSize(_)
+        | PreviewError::InvalidRegion(_)
+        | PreviewError::NoOriginal(_)
         | PreviewError::WhiteBalanceSample(_)
         | PreviewError::Develop(
             expose_develop::DevelopError::Settings(_)

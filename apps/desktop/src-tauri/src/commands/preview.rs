@@ -21,8 +21,8 @@ use tauri::{AppHandle, Manager, Runtime, State};
 use super::{run_blocking, with_catalog};
 use crate::error::{CommandError, ErrorKind};
 use crate::preview::{
-    DEFAULT_LONG_EDGE, FrameFormat, OpenRequest, PreviewEngine, PreviewError, RenderRequest,
-    SessionId, SessionInfo, WhiteBalanceSample, test_pattern,
+    DEFAULT_LONG_EDGE, FrameFormat, OpenRequest, PreviewEngine, PreviewError, RegionRequest,
+    RenderRequest, SessionId, SessionInfo, WhiteBalanceSample, test_pattern,
 };
 
 /// The display color space argument of the UI.
@@ -51,6 +51,11 @@ impl From<DisplaySpaceArg> for DisplaySpace {
 /// The session keeps a source of at least 4096 px long edge (if the photo
 /// is that large), so that a cropped frame can still reach the limit.
 ///
+/// `keepOriginal` (optional, default `false`): `true` also keeps the
+/// full-size image in CPU memory, which `preview_render_region` needs. Only
+/// one session keeps an original: the call drops the original of all other
+/// sessions.
+///
 /// Errors: `notFound` (photo or file), `io`/`internal` (decode),
 /// `unavailable` (no GPU), `invalidInput` (size).
 #[tauri::command]
@@ -60,6 +65,7 @@ pub async fn preview_open<R: Runtime>(
     photo_id: PhotoId,
     max_long_edge: Option<u32>,
     display_space: Option<DisplaySpaceArg>,
+    keep_original: Option<bool>,
 ) -> Result<SessionInfo, CommandError> {
     // Hold the catalog lock only to read the path.
     let path: PathBuf = with_catalog(app, move |state| {
@@ -93,6 +99,7 @@ pub async fn preview_open<R: Runtime>(
         source: SourceInfo::RENDERED,
         max_long_edge: max_long_edge.unwrap_or(DEFAULT_LONG_EDGE),
         space: display_space.unwrap_or_default().into(),
+        keep_original: keep_original.unwrap_or(false),
     };
     Ok(engine.open_async(request).await?)
 }
@@ -122,6 +129,7 @@ pub async fn preview_open_test_pattern(
         source: SourceInfo::RENDERED,
         max_long_edge: max_long_edge.unwrap_or(DEFAULT_LONG_EDGE),
         space: display_space.unwrap_or_default().into(),
+        keep_original: false,
     };
     Ok(engine.open_async(request).await?)
 }
@@ -161,6 +169,47 @@ pub async fn preview_render(
             format: FrameFormat::Rgba8,
             long_edge,
             apply_geometry: apply_geometry.unwrap_or(true),
+        })
+        .await?;
+    Ok(Response::new(frame.body))
+}
+
+/// Renders one region of the full-resolution develop result (for the 1:1
+/// zoom). The session must be open with `keepOriginal`.
+///
+/// `centerX` and `centerY` are in `0..=1` of the develop result (after flip,
+/// straighten, and crop). `width` and `height` are the wanted size in result
+/// pixels. The engine limits the size to the result size, and moves the
+/// region so that it is inside the result.
+///
+/// The response is raw binary data: six little-endian `u32` values (`x`,
+/// `y`, `width`, `height`, `outputWidth`, `outputHeight`), and then the
+/// RGBA8 rows (see [`crate::preview::region`]). The values give the real
+/// region, and the size of the full develop result.
+///
+/// If a newer `preview_render_region` call arrives before this one starts,
+/// this call fails with the kind `superseded` (latest wins).
+///
+/// Errors: `invalidInput` (settings, a center outside `0..=1`, a side of 0
+/// or above [`MAX_REGION_SIDE`](crate::preview::MAX_REGION_SIDE), or a
+/// session without an original), `notFound` (session), `superseded`,
+/// `internal`.
+#[tauri::command]
+pub async fn preview_render_region(
+    engine: State<'_, PreviewEngine>,
+    session: SessionId,
+    settings: DevelopSettings,
+    center_x: f64,
+    center_y: f64,
+    width: u32,
+    height: u32,
+) -> Result<Response, CommandError> {
+    let frame = engine
+        .render_region_async(RegionRequest {
+            session,
+            settings,
+            center: (center_x, center_y),
+            size: (width, height),
         })
         .await?;
     Ok(Response::new(frame.body))
