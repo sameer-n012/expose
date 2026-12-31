@@ -176,9 +176,11 @@ pub fn status_of(error: &PreviewError) -> StatusCode {
         PreviewError::SessionNotFound(_) => StatusCode::NOT_FOUND,
         PreviewError::Superseded => StatusCode::CONFLICT,
         PreviewError::InvalidSize(_)
-        | PreviewError::Develop(expose_develop::DevelopError::Settings(_)) => {
-            StatusCode::BAD_REQUEST
-        }
+        | PreviewError::WhiteBalanceSample(_)
+        | PreviewError::Develop(
+            expose_develop::DevelopError::Settings(_)
+            | expose_develop::DevelopError::EmptyHistogram,
+        ) => StatusCode::BAD_REQUEST,
         PreviewError::GpuUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         PreviewError::Develop(_)
         | PreviewError::Encode(_)

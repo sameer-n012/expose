@@ -179,6 +179,8 @@ pub fn run() -> tauri::Result<()> {
             commands::preview::preview_open,
             commands::preview::preview_open_test_pattern,
             commands::preview::preview_render,
+            commands::preview::preview_sample_white_balance,
+            commands::preview::preview_auto_tone,
             commands::preview::preview_close,
             commands::preview::preview_bench_channel,
         ])
