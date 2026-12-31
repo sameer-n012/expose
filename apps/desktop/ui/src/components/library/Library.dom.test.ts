@@ -24,7 +24,7 @@ async function renderLibrary(waitForPhotos = true): Promise<void> {
   render(AppShell, { modules: app.modules, layout: app.layout, library: app.library, registry: app.registry, toasts });
   await screen.findByRole('toolbar', { name: 'Library toolbar' });
   if (waitForPhotos) {
-    await screen.findByRole('button', { name: 'photo-1.jpg' });
+    await within(screen.getByTestId('library-grid')).findByRole('button', { name: 'photo-1.jpg' });
   }
 }
 
@@ -34,7 +34,7 @@ function useFake(next: FakeCatalog): void {
 }
 
 function cell(name: string): HTMLElement {
-  return screen.getByRole('button', { name });
+  return within(screen.getByTestId('library-grid')).getByRole('button', { name });
 }
 
 function cellCount(): number {
@@ -132,7 +132,7 @@ describe('grid', () => {
     // Row height is about 197 px. Page 1 starts at row 40 (200 photos / 5 columns).
     grid.scrollTop = 45 * 197;
     await fireEvent.scroll(grid);
-    await screen.findAllByRole('button', { name: /^photo-2\d\d\.jpg$/ });
+    await within(grid).findAllByRole('button', { name: /^photo-2\d\d\.jpg$/ });
     expect(offsets()).toContain(200);
     expect(offsets()).not.toContain(600);
   });
@@ -151,7 +151,7 @@ describe('grid', () => {
     expect(toasts.items[0]?.message).toBe('Load photos failed.');
     fake.failing.delete('list_photos');
     await fireEvent.click(retry);
-    await screen.findByRole('button', { name: 'photo-1.jpg' });
+    await within(screen.getByTestId('library-grid')).findByRole('button', { name: 'photo-1.jpg' });
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 

@@ -19,8 +19,11 @@ let restoreSize: () => void;
 
 async function renderLibrary(): Promise<void> {
   render(AppShell, { modules: app.modules, layout: app.layout, library: app.library, registry: app.registry, toasts });
-  await screen.findByRole('button', { name: 'photo-1.jpg' });
+  await within(await screen.findByTestId('library-grid')).findByRole('button', { name: 'photo-1.jpg' });
 }
+
+/** A photo button of the grid. The filmstrip has buttons with the same names. */
+const gridPhoto = (name: string): HTMLElement => within(screen.getByTestId('library-grid')).getByRole('button', { name });
 
 const press = (key: string): Promise<boolean> => fireEvent.keyDown(window, { key });
 const toggle = (name: 'Grid' | 'Loupe'): HTMLButtonElement =>
@@ -54,7 +57,7 @@ describe('view toggle', () => {
 
   it('opens the loupe on the selected photo and goes back to the grid', async () => {
     await renderLibrary();
-    await fireEvent.click(screen.getByRole('button', { name: 'photo-3.jpg' }));
+    await fireEvent.click(gridPhoto('photo-3.jpg'));
     expect(toggle('Loupe').disabled).toBe(false);
     await fireEvent.click(toggle('Loupe'));
     expect(screen.getByTestId('library-loupe').textContent).toContain('photo-3.jpg');
@@ -66,7 +69,7 @@ describe('view toggle', () => {
 
 describe('returning to the grid', () => {
   async function openLoupeOn(name: string): Promise<void> {
-    await fireEvent.dblClick(screen.getByRole('button', { name }));
+    await fireEvent.dblClick(gridPhoto(name));
     expect(screen.getByTestId('library-loupe')).toBeTruthy();
   }
 
@@ -88,7 +91,7 @@ describe('returning to the grid', () => {
     await renderLibrary();
     await press('l');
     expect(screen.queryByTestId('library-loupe')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'photo-5.jpg' }));
+    await fireEvent.click(gridPhoto('photo-5.jpg'));
     await press('l');
     expect(screen.getByTestId('library-loupe').textContent).toContain('photo-5.jpg');
   });
@@ -97,7 +100,7 @@ describe('returning to the grid', () => {
 describe('loupe navigation', () => {
   it('steps with the arrow keys, clamps at the ends, and keeps the selection', async () => {
     await renderLibrary();
-    await fireEvent.dblClick(screen.getByRole('button', { name: 'photo-1.jpg' }));
+    await fireEvent.dblClick(gridPhoto('photo-1.jpg'));
     await press('ArrowLeft');
     expect(screen.getByTestId('library-loupe').textContent).toContain('photo-1.jpg');
     await press('ArrowRight');
@@ -115,14 +118,14 @@ describe('loupe navigation', () => {
 
   it('keeps the arrow keys of the grid', async () => {
     await renderLibrary();
-    await fireEvent.click(screen.getByRole('button', { name: 'photo-1.jpg' }));
+    await fireEvent.click(gridPhoto('photo-1.jpg'));
     await press('ArrowDown');
     expect(app.library.focusIndex).toBe(5);
   });
 
   it('rating and flag shortcuts act on the loupe photo', async () => {
     await renderLibrary();
-    await fireEvent.dblClick(screen.getByRole('button', { name: 'photo-1.jpg' }));
+    await fireEvent.dblClick(gridPhoto('photo-1.jpg'));
     await press('ArrowRight');
     await press('4');
     await press('p');

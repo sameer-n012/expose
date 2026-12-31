@@ -284,7 +284,7 @@
     {@render edge('right')}
   </div>
 
-  <Filmstrip visible={layout.visible.filmstrip} />
+  <Filmstrip {library} visible={layout.visible.filmstrip} />
   {@render edge('filmstrip')}
 </div>
 
