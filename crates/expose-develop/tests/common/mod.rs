@@ -5,9 +5,49 @@
 
 use expose_core::buffer::{Rgba, WorkingImage};
 use expose_core::develop::{
-    BasicTone, Crop, CurvePoint, DevelopSettings, NormalizedRect, Sharpening, ToneCurve,
-    WhiteBalance, WhiteBalanceMode,
+    BasicTone, Crop, CurvePoint, DevelopSettings, LinearGradient, Mask, MaskAdjustments, MaskShape,
+    NormalizedRect, RadialGradient, Sharpening, ToneCurve, WhiteBalance, WhiteBalanceMode,
 };
+
+/// `count` different masks: linear, radial, and both, with different
+/// adjustments. Two of three masks need a tone LUT.
+pub fn masks(count: u32) -> Vec<Mask> {
+    (0..count)
+        .map(|i| {
+            let f = i as f32;
+            let linear = MaskShape::Linear(LinearGradient {
+                start: [0.1 + 0.02 * f, 0.2],
+                end: [0.8, 0.9 - 0.02 * f],
+                invert: i % 4 == 1,
+            });
+            let radial = MaskShape::Radial(RadialGradient {
+                center: [0.3 + 0.01 * f, 0.6],
+                radius: [0.3, 0.12 + 0.005 * f],
+                angle: 30.0 - 11.0 * f,
+                feather: 40.0 + f,
+                invert: i % 5 == 4,
+            });
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            Mask {
+                id: i + 1,
+                shapes: match i % 3 {
+                    0 => vec![linear],
+                    1 => vec![radial],
+                    _ => vec![linear, radial],
+                },
+                adjustments: MaskAdjustments {
+                    exposure: 0.6 * sign,
+                    temperature: 20.0 * sign,
+                    tint: if i % 3 == 0 { 15.0 } else { 0.0 },
+                    shadows: if i % 3 == 1 { 50.0 * sign } else { 0.0 },
+                    contrast: if i % 3 == 2 { 30.0 * sign } else { 0.0 },
+                    ..MaskAdjustments::default()
+                },
+                ..Mask::default()
+            }
+        })
+        .collect()
+}
 
 /// An odd size: partial GPU workgroups at the right and bottom edges.
 pub const WIDTH: u32 = 37;

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{all_stages_settings, crop, rect, sharpening};
+use common::{all_stages_settings, crop, masks, rect, sharpening};
 use expose_core::CoreError;
 use expose_core::buffer::{Rect, WorkingImage};
 use expose_core::develop::DevelopSettings;
@@ -47,7 +47,8 @@ fn develop_region(
     margin: u32,
     pixel_scale: f32,
 ) -> WorkingImage {
-    let mut pipeline = pipeline(settings);
+    let pipeline = pipeline(settings);
+    let source = (image.width(), image.height());
     let output = pipeline
         .output_size(image.width(), image.height())
         .expect("output size");
@@ -60,9 +61,8 @@ fn develop_region(
         .develop_region_input(image, grown)
         .expect("region input");
     assert_eq!((input.width(), input.height()), (grown.width, grown.height));
-    pipeline.set_apply_geometry(false);
     pipeline
-        .develop_cpu_owned(input, pixel_scale)
+        .develop_region_cpu(input, source, grown, pixel_scale)
         .expect("develop")
         .crop(Rect::new(
             region.x - left,
@@ -109,7 +109,11 @@ fn sharpen_margin_is_sufficient() {
     };
     let mut toned = all_stages_settings();
     toned.sharpening = straight.sharpening.clone();
-    for settings in [&straight, &turned, &toned] {
+    let masked = DevelopSettings {
+        masks: masks(3),
+        ..toned.clone()
+    };
+    for settings in [&straight, &turned, &toned, &masked] {
         // 1.0 is the full-size scale. 2.0 gives the largest possible blur
         // (`MAX_SIGMA`), which needs all of the margin.
         for scale in [1.0, 2.0] {

@@ -35,7 +35,7 @@ use expose_core::color::{
 use expose_core::develop::{WhiteBalance, WhiteBalanceMode};
 
 use crate::error::{DevelopError, DevelopResult};
-use crate::source::{SourceInfo, SourceWhite};
+use crate::source::{SourceInfo, SourceWhite, chromaticity_to_temperature_tint};
 
 /// Returns the scene white for the settings, or `None` when the white
 /// balance is the identity (as shot on a rendered source).
@@ -71,10 +71,65 @@ pub fn white_balance_matrix(scene_white: Chromaticity) -> CoreResult<Mat3> {
     Ok(to_xyz.inverse()? * adapt * to_xyz)
 }
 
+/// Mired change for one step of the relative temperature slider. 100 steps
+/// move the white from D65 (about 154 mired, 6500 K) to about 254 mired
+/// (3900 K), and -100 steps to about 54 mired (18600 K). Both are inside the
+/// range of the Planckian locus helper.
+const MIRED_PER_STEP: f64 = 1.0;
+
+/// Returns the working-space matrix of a relative white balance change (the
+/// temperature and tint of a local mask, each in `-100..=100`).
+///
+/// The input is already balanced, so its neutral color is D65. The matrix is
+/// the Bradford adaptation from D65 to a shifted white:
+///
+/// - Temperature: the shifted white has the color temperature of D65 plus
+///   [`MIRED_PER_STEP`] mired for each step. Equal mired steps look about
+///   equal, and equal kelvin steps do not. A positive value is warmer.
+/// - Tint: the same unit as the global tint (a distance from the Planckian
+///   locus). A positive value is more magenta.
+///
+/// D65 gray gets the color of the shifted white and keeps its luminance.
+/// `(0, 0)` gives the identity within the precision of the temperature
+/// search; the caller must skip it.
+pub(crate) fn relative_white_balance_matrix(temperature: f64, tint: f64) -> CoreResult<Mat3> {
+    let (kelvin, base_tint) = chromaticity_to_temperature_tint(WORKING_WHITE)?;
+    let mired = 1e6 / kelvin + MIRED_PER_STEP * temperature;
+    let target = temperature_tint_to_chromaticity(1e6 / mired, base_tint + tint)?;
+    let to_xyz = ColorSpaceId::LinearRec2020.definition().to_xyz()?;
+    let adapt = bradford_adaptation(WORKING_WHITE, target)?;
+    Ok(to_xyz.inverse()? * adapt * to_xyz)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use expose_core::color::{luminance, mul_vec_f32, white};
+
+    #[test]
+    fn relative_change_is_warmer_and_more_magenta_for_positive_values() {
+        let apply = |temperature, tint| {
+            let m = relative_white_balance_matrix(temperature, tint).unwrap();
+            mul_vec_f32(&m.to_f32(), [0.5; 3])
+        };
+        let mut last = apply(-100.0, 0.0);
+        for step in [-50.0, 0.0, 50.0, 100.0] {
+            let out = apply(step, 0.0);
+            assert!(out[0] / out[2] > last[0] / last[2] * 1.05, "{step}");
+            last = out;
+        }
+        let magenta = apply(0.0, 50.0);
+        assert!(magenta[1] < magenta[0] && magenta[1] < magenta[2]);
+        let green = apply(0.0, -50.0);
+        assert!(green[1] > green[0] && green[1] > green[2]);
+        // Gray keeps its luminance, and there is no jump near 0.
+        for (temperature, tint) in [(100.0, 100.0), (-100.0, -100.0), (100.0, -100.0)] {
+            assert!((luminance(apply(temperature, tint)) - 0.5).abs() < 1e-5);
+        }
+        for v in apply(1e-3, 0.0) {
+            assert!((v - 0.5).abs() < 1e-4);
+        }
+    }
     use expose_core::develop::WhiteBalancePreset;
 
     #[test]

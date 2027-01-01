@@ -1,4 +1,5 @@
-//! The full develop on the GPU: geometry, tone stages, and sharpening.
+//! The full develop on the GPU: geometry, tone stages, local masks, and
+//! sharpening.
 //!
 //! [`Pipeline::develop_gpu`] runs the passes in this order:
 //!
@@ -7,24 +8,33 @@
 //! 2. [`DEVELOP_KERNEL`]: the tone stages (only when they are not the
 //!    identity, or when no other pass runs, so that the result is always in
 //!    a target image).
-//! 3. Sharpening, four passes (only when the sharpener is active at the
+//! 3. Local masks (only when a mask has an effect): one pass for each group
+//!    of masks that fits one parameter block (see `mask_gpu.rs`). The passes
+//!    alternate between two images.
+//! 4. Sharpening, four passes (only when the sharpener is active at the
 //!    pixel scale): [`SHARPEN_ENCODE_KERNEL`], [`SHARPEN_BLUR_H_KERNEL`],
 //!    [`SHARPEN_BLUR_V_KERNEL`], [`SHARPEN_COMBINE_KERNEL`].
+//!
+//! [`Pipeline::develop_gpu_region`] runs the passes 2 to 4 on one region of
+//! the geometry result.
 //!
 //! [`DevelopTargets`] keeps the intermediate images. It makes a new image
 //! only when the necessary size changes, so repeated renders at one size
 //! (slider changes) do not allocate.
 
-use expose_core::buffer::WorkingImage;
+use expose_core::buffer::{Rect, WorkingImage};
 use expose_gpu::{GpuContext, GpuImage, ImageFormat};
 
 use crate::error::{DevelopError, DevelopResult};
+use crate::geometry::Geometry;
 use crate::gpu::DEVELOP_KERNEL;
 use crate::gpu_stages::{
     GEOMETRY_KERNEL, GeometryParams, SHARPEN_BLUR_H_KERNEL, SHARPEN_BLUR_V_KERNEL,
     SHARPEN_COMBINE_KERNEL, SHARPEN_ENCODE_KERNEL, SharpenBlurParams, SharpenCombineParams,
     SharpenEncodeParams,
 };
+use crate::mask::MaskPlacement;
+use crate::mask_gpu::{MASK_KERNEL, mask_passes};
 use crate::pipeline::{Pipeline, read_working_image};
 
 /// The format of all target images.
@@ -38,6 +48,9 @@ const TARGET_FORMAT: ImageFormat = ImageFormat::Rgba32Float;
 pub struct DevelopTargets {
     geometry: Option<GpuImage>,
     developed: Option<GpuImage>,
+    /// The masks write here. The second image is necessary only for two or
+    /// more mask passes.
+    masked: [Option<GpuImage>; 2],
     encoded: Option<GpuImage>,
     blur_h: Option<GpuImage>,
     blurred: Option<GpuImage>,
@@ -116,11 +129,69 @@ impl Pipeline {
         pixel_scale: f32,
         targets: &'t mut DevelopTargets,
     ) -> DevelopResult<&'t GpuImage> {
+        let source = (input.width(), input.height());
+        let geometry = self.active_geometry(source.0, source.1)?;
+        let placement = MaskPlacement::new(source, geometry.as_ref(), (0, 0));
+        self.run_gpu(
+            ctx,
+            input,
+            geometry.as_ref(),
+            &placement,
+            pixel_scale,
+            targets,
+        )
+        .await
+    }
+
+    /// Runs the stages after the geometry (tone, masks, sharpening) on the
+    /// GPU for one region of the output. `input` is the uploaded result of
+    /// [`Pipeline::develop_region_input`] for the same `region`, and
+    /// `source_size` is the size of the full source. The geometry switch must
+    /// have the same position in both calls.
+    ///
+    /// The masks use the position of the region, so the result agrees with
+    /// this area of [`Pipeline::develop_gpu`], except for the sharpening near
+    /// the region edges (see [`Pipeline::develop_region_input`]). See
+    /// [`Pipeline::develop_gpu`] for the result image and `pixel_scale`.
+    ///
+    /// # Errors
+    ///
+    /// - [`DevelopError::Core`] with `InvalidRect` when `region` is empty or
+    ///   not fully inside the output.
+    /// - [`DevelopError::SizeMismatch`] when `input` does not have the size
+    ///   of `region`.
+    /// - The errors of [`Pipeline::develop_gpu`].
+    pub async fn develop_gpu_region<'t>(
+        &self,
+        ctx: &GpuContext,
+        input: &GpuImage,
+        source_size: (u32, u32),
+        region: Rect,
+        pixel_scale: f32,
+        targets: &'t mut DevelopTargets,
+    ) -> DevelopResult<&'t GpuImage> {
+        let placement =
+            self.region_placement((input.width(), input.height()), source_size, region)?;
+        self.run_gpu(ctx, input, None, &placement, pixel_scale, targets)
+            .await
+    }
+
+    /// Runs the passes. `geometry` is the geometry pass to run on `input`,
+    /// and `placement` is the position of its result for the masks.
+    async fn run_gpu<'t>(
+        &self,
+        ctx: &GpuContext,
+        input: &GpuImage,
+        geometry: Option<&Geometry>,
+        placement: &MaskPlacement,
+        pixel_scale: f32,
+        targets: &'t mut DevelopTargets,
+    ) -> DevelopResult<&'t GpuImage> {
         let sharpener = self.sharpener(pixel_scale)?;
-        let geometry = self.active_geometry(input.width(), input.height())?;
         let DevelopTargets {
             geometry: geometry_slot,
             developed,
+            masked: [masked_a, masked_b],
             encoded,
             blur_h,
             blurred,
@@ -132,17 +203,40 @@ impl Pipeline {
         if let Some(g) = geometry {
             let (w, h) = g.output_size();
             let out = ensure(ctx, geometry_slot, allocations, w, h).await?;
-            ctx.run_kernel_multi(&GEOMETRY_KERNEL, &GeometryParams::new(&g), &[input], out)
+            ctx.run_kernel_multi(&GEOMETRY_KERNEL, &GeometryParams::new(g), &[input], out)
                 .await?;
             result = Some(out);
         }
 
-        if !self.tone_is_identity() || (result.is_none() && sharpener.is_none()) {
+        let other_pass = result.is_some() || self.has_masks() || sharpener.is_some();
+        if !self.tone_is_identity() || !other_pass {
             let src = result.unwrap_or(input);
             let out = ensure(ctx, developed, allocations, src.width(), src.height()).await?;
             ctx.run_kernel(&DEVELOP_KERNEL, self.gpu_params(), src, out)
                 .await?;
             result = Some(out);
+        }
+
+        if self.has_masks() {
+            let passes = mask_passes(self.masks(), placement)?;
+            let (w, h) = {
+                let src = result.unwrap_or(input);
+                (src.width(), src.height())
+            };
+            let mut next = ensure(ctx, masked_a, allocations, w, h).await?;
+            let mut other = if passes.len() > 1 {
+                Some(ensure(ctx, masked_b, allocations, w, h).await?)
+            } else {
+                None
+            };
+            for params in &passes {
+                let src = result.unwrap_or(input);
+                ctx.run_kernel(&MASK_KERNEL, &**params, src, next).await?;
+                result = Some(next);
+                if let Some(image) = other.replace(next) {
+                    next = image;
+                }
+            }
         }
 
         if let Some(s) = sharpener {
