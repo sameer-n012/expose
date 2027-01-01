@@ -354,7 +354,7 @@ mod tests {
             (6400.0..=6600.0).contains(&values.temperature),
             "{values:?}"
         );
-        assert!((-15.0..=-5.0).contains(&values.tint), "{values:?}");
+        assert!((5.0..=15.0).contains(&values.tint), "{values:?}");
     }
 
     #[test]

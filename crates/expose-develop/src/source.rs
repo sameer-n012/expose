@@ -136,7 +136,7 @@ const REFINE_STEPS: u32 = 80;
 ///    1960 uv. The search is on the mired scale (1e6 / kelvin), first with
 ///    a coarse scan, then with a golden-section search.
 /// 2. The start tint is the signed distance from that point along the unit
-///    normal of the locus (positive v is green): `tint = -Duv * TINT_SCALE`.
+///    normal of the locus (positive v is green): `tint = Duv * TINT_SCALE`.
 /// 3. Refine both values with Newton steps on the forward function, so
 ///    that the forward function gives `c` again. The result is the pair
 ///    with the smallest round-trip error.
@@ -183,7 +183,7 @@ pub fn chromaticity_to_temperature_tint(c: Chromaticity) -> CoreResult<(f64, f64
     let mired = 0.5 * (a + b);
     let frame = locus_frame(1e6 / mired)?;
     let duv = (target.0 - frame.u) * frame.nu + (target.1 - frame.v) * frame.nv;
-    let start = (mired, -duv * TINT_SCALE);
+    let start = (mired, duv * TINT_SCALE);
 
     // Newton refinement on the forward function itself. Near a kink of
     // the locus approximation (2222 K and 4000 K) with a large tint, the
@@ -336,8 +336,8 @@ mod tests {
     fn d65_is_near_6500_kelvin_and_green_of_the_locus() {
         let (k, t) = SourceInfo::RENDERED.as_shot_temperature_tint().unwrap();
         assert!((6400.0..6600.0).contains(&k), "{k}");
-        // D65 is above the Planckian locus (toward green): negative tint.
-        assert!(t < 0.0, "{t}");
+        // D65 is above the Planckian locus (toward green): positive tint.
+        assert!(t > 0.0, "{t}");
     }
 
     #[test]

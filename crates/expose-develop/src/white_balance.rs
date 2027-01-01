@@ -17,10 +17,11 @@
 //! The matrix maps a neutral surface under the scene light to neutral gray,
 //! and keeps its luminance. Temperature and tint describe the *light*:
 //! a higher temperature tells the pipeline that the light was bluer, so the
-//! result becomes warmer.
+//! result becomes warmer. A higher tint tells it that the light was greener,
+//! so the result becomes more magenta.
 //!
 //! For a rendered source (white already at D65), a custom temperature of
-//! about 6500 K with a tint of about -10 is near the identity (see
+//! about 6500 K with a tint of about +10 is near the identity (see
 //! [`SourceInfo::as_shot_temperature_tint`]).
 //!
 //! RAW decoders can also apply white balance as camera RGB gains before the
@@ -95,7 +96,9 @@ const MIRED_PER_STEP: f64 = 1.0;
 pub(crate) fn relative_white_balance_matrix(temperature: f64, tint: f64) -> CoreResult<Mat3> {
     let (kelvin, base_tint) = chromaticity_to_temperature_tint(WORKING_WHITE)?;
     let mired = 1e6 / kelvin + MIRED_PER_STEP * temperature;
-    let target = temperature_tint_to_chromaticity(1e6 / mired, base_tint + tint)?;
+    // The target is the color that gray gets, not the color of a light to
+    // correct. Thus a magenta result needs a lower tint.
+    let target = temperature_tint_to_chromaticity(1e6 / mired, base_tint - tint)?;
     let to_xyz = ColorSpaceId::LinearRec2020.definition().to_xyz()?;
     let adapt = bradford_adaptation(WORKING_WHITE, target)?;
     Ok(to_xyz.inverse()? * adapt * to_xyz)
@@ -169,6 +172,23 @@ mod tests {
         let cool = apply(4000.0);
         let warm = apply(9000.0);
         assert!(warm[0] / warm[2] > cool[0] / cool[2]);
+    }
+
+    #[test]
+    fn positive_tint_makes_the_result_more_magenta() {
+        let apply = |tint| {
+            let wb = WhiteBalance {
+                mode: WhiteBalanceMode::Custom,
+                temperature: 6500.0,
+                tint,
+            };
+            let c = scene_white(&wb, &SourceInfo::RENDERED).unwrap().unwrap();
+            mul_vec_f32(&white_balance_matrix(c).unwrap().to_f32(), [0.5; 3])
+        };
+        let magenta = apply(80.0);
+        assert!(magenta[1] < magenta[0] && magenta[1] < magenta[2]);
+        let green = apply(-80.0);
+        assert!(green[1] > green[0] && green[1] > green[2]);
     }
 
     #[test]

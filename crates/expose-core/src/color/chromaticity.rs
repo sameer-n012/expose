@@ -134,7 +134,7 @@ pub const DAYLIGHT_MIN_KELVIN: f64 = 4000.0;
 pub const DAYLIGHT_MAX_KELVIN: f64 = 25000.0;
 
 /// Tint units per unit of `Duv` (distance from the Planckian locus in CIE
-/// 1960 uv). A tint of +150 is a `Duv` of -0.05.
+/// 1960 uv). A tint of +150 is a `Duv` of +0.05.
 pub const TINT_SCALE: f64 = 3000.0;
 
 fn check_kelvin(kelvin: f64, min: f64, max: f64) -> CoreResult<()> {
@@ -216,9 +216,13 @@ pub fn daylight_chromaticity(kelvin: f64) -> CoreResult<Chromaticity> {
 /// - `kelvin`: point on the Planckian locus (see [`planckian_chromaticity`]
 ///   for the valid range, 1667 K to 25000 K).
 /// - `tint`: offset perpendicular to the locus in CIE 1960 uv. The offset is
-///   `Duv = -tint / TINT_SCALE`. Positive tint moves toward magenta (below
-///   the locus). Negative tint moves toward green (above the locus). The
-///   value must be finite.
+///   `Duv = tint / TINT_SCALE`. The value must be finite.
+///
+/// The result is the color of the *light*. A positive tint is a green light
+/// (above the locus), so the white balance that corrects it makes the photo
+/// more magenta. A negative tint is a magenta light (below the locus) and
+/// makes the photo greener. The temperature works in the same way: a high
+/// value is a blue light and makes the photo warmer.
 ///
 /// The develop settings limit `tint` to -150..=150 (`Duv` -0.05..=0.05).
 pub fn temperature_tint_to_chromaticity(kelvin: f64, tint: f64) -> CoreResult<Chromaticity> {
@@ -251,7 +255,7 @@ pub fn temperature_tint_to_chromaticity(kelvin: f64, tint: f64) -> CoreResult<Ch
         nu = -nu;
         nv = -nv;
     }
-    let duv = -tint / TINT_SCALE;
+    let duv = tint / TINT_SCALE;
     Ok(Chromaticity::from_uv(u + duv * nu, v + duv * nv))
 }
 
@@ -392,17 +396,17 @@ mod tests {
     #[test]
     fn tint_moves_perpendicular_with_correct_sign() {
         let base = planckian_chromaticity(6500.0).unwrap().to_uv();
-        let magenta = temperature_tint_to_chromaticity(6500.0, 30.0)
+        let green_light = temperature_tint_to_chromaticity(6500.0, 30.0)
             .unwrap()
             .to_uv();
-        let green = temperature_tint_to_chromaticity(6500.0, -30.0)
+        let magenta_light = temperature_tint_to_chromaticity(6500.0, -30.0)
             .unwrap()
             .to_uv();
-        // Magenta is below the locus (smaller v), green is above.
-        assert!(magenta.1 < base.1);
-        assert!(green.1 > base.1);
+        // Green is above the locus (larger v), magenta is below.
+        assert!(green_light.1 > base.1);
+        assert!(magenta_light.1 < base.1);
         // Distance in uv is |tint| / TINT_SCALE.
-        let d = (magenta.0 - base.0).hypot(magenta.1 - base.1);
+        let d = (green_light.0 - base.0).hypot(green_light.1 - base.1);
         close(d, 30.0 / TINT_SCALE, 1e-9);
         assert!(temperature_tint_to_chromaticity(6500.0, f64::INFINITY).is_err());
     }

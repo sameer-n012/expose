@@ -246,7 +246,8 @@ pub struct WhiteBalance {
     pub mode: WhiteBalanceMode,
     /// Temperature in kelvin, in [`ranges::TEMPERATURE`]. Default: 5500.
     pub temperature: f32,
-    /// Tint, in [`ranges::TINT`]. Positive is magenta. Default: 0.
+    /// Tint, in [`ranges::TINT`]. Positive makes the photo more magenta.
+    /// Default: 0.
     pub tint: f32,
 }
 
