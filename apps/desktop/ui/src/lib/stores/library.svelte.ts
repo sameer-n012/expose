@@ -12,9 +12,7 @@ import { callBackend } from '../backend';
 import {
   catalogStatus,
   folderTree,
-  importFolder as importFolderCommand,
   listPhotos,
-  pickFolder,
   setColorLabel,
   setFlag,
   setRating,
@@ -40,6 +38,7 @@ import {
   type ClickModifiers,
   type SelectionState,
 } from '../library/selection';
+import { ImportStore } from './import.svelte';
 import type { ToastStore } from './toasts.svelte';
 
 export interface LibrarySort {
@@ -81,8 +80,8 @@ export class LibraryStore {
   loading = $state(false);
   /** True if a page failed to load. The view then offers a retry. */
   loadFailed = $state(false);
-  /** True while the folder picker or an import runs. */
-  importing = $state(false);
+  /** The import dialog and the import that runs. */
+  readonly imports: ImportStore;
   selection = $state.raw<SelectionState>(EMPTY_SELECTION);
   /** Number of grid columns. The grid component sets it. Needed for the up and down keys. */
   columns = $state(1);
@@ -99,6 +98,12 @@ export class LibraryStore {
   constructor(toasts: ToastStore, pageSize: number = DEFAULT_PAGE_SIZE) {
     this.#toasts = toasts;
     this.#cache = new PhotoCache(pageSize);
+    this.imports = new ImportStore({ toasts, onDone: () => this.refresh() });
+  }
+
+  /** True while an import runs. */
+  get importing(): boolean {
+    return this.imports.busy;
   }
 
   /** The number of photos per page. */
@@ -308,32 +313,9 @@ export class LibraryStore {
 
   // --- Import ---
 
-  /** Asks for a folder, imports it, and shows the result as a toast. */
-  async importPhotos(): Promise<void> {
-    if (this.importing) {
-      return;
-    }
-    this.importing = true;
-    try {
-      const path = await callBackend('Open the folder picker', pickFolder, this.#toasts);
-      if (path === undefined || path === null) {
-        return; // Failure (toast shown) or the user cancelled.
-      }
-      const report = await callBackend('Import photos', () => importFolderCommand(path, true), this.#toasts);
-      if (report === undefined) {
-        return;
-      }
-      const message = `Imported ${report.added} photos. Skipped ${report.skipped}. Errors: ${report.errors.length}.`;
-      const firstError = report.errors[0];
-      if (firstError === undefined) {
-        this.#toasts.success(message);
-      } else {
-        this.#toasts.warning(message, { detail: `${firstError.path}: ${firstError.message}` });
-      }
-      await this.refresh();
-    } finally {
-      this.importing = false;
-    }
+  /** Opens the import dialog. */
+  importPhotos(): void {
+    this.imports.openDialog();
   }
 
   // --- Internals ---

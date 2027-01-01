@@ -71,6 +71,14 @@ export class FakeCatalog {
     this.exportChannel?.onmessage?.(event);
   }
 
+  /** The channel of the last `import_start` call. */
+  importChannel: { onmessage?: (event: unknown) => void } | undefined;
+
+  /** Sends an import event through the channel of the last `import_start`. */
+  emitImport(event: unknown): void {
+    this.importChannel?.onmessage?.(event);
+  }
+
   /** The stored develop settings per photo id. */
   readonly developSettings = new Map<number, unknown>();
 
@@ -128,6 +136,12 @@ export class FakeCatalog {
         return this.pickedPath;
       case 'import_folder':
         return this.report;
+      case 'import_start':
+        // Needs a mock of `Channel`, as for `export_start`.
+        this.importChannel = args['onEvent'] as { onmessage?: (event: unknown) => void } | undefined;
+        return 7;
+      case 'import_cancel':
+        return undefined;
       default:
         throw new Error(`The fake catalog does not know the command "${command}".`);
     }
