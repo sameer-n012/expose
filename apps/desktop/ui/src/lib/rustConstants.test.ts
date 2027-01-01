@@ -12,7 +12,14 @@ import { rustConst, rustPresetTable, rustRange } from '../test/rustConst';
 import { CROP_ANGLE_RANGE } from './develop/crop';
 import { MAX_CURVE_POINTS } from './develop/curve';
 import { MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE } from './develop/size';
-import { RANGES, SHARPEN_RANGES, WHITE_BALANCE_PRESETS } from './develop/settings';
+import {
+  MASK_ADJUSTMENT_RANGES,
+  MASK_SHAPE_RANGES,
+  MAX_MASK_NAME_CHARS,
+  MAX_MASK_SHAPES,
+  MAX_MASKS,
+} from './develop/masks';
+import { RANGES, SHARPEN_RANGES, TONE_KEYS, WHITE_BALANCE_PRESETS } from './develop/settings';
 import { MAX_SIZE, MAX_SPACING, MIN_SIZE, MIN_SPACING } from './editor/brush';
 import { MAX_FLOOD_TOLERANCE } from './editor/flood';
 import { MAX_GRADIENT_STOPS } from './editor/gradient';
@@ -84,6 +91,22 @@ describe('develop slider ranges', () => {
     same(SHARPEN_RANGES.radius, 'SHARPEN_RADIUS');
     same(SHARPEN_RANGES.detail, 'SHARPEN_DETAIL');
     same(SHARPEN_RANGES.masking, 'SHARPEN_MASKING');
+  });
+
+  it('match the mask ranges and limits', () => {
+    same(MASK_SHAPE_RANGES.position, 'MASK_POSITION');
+    same(MASK_SHAPE_RANGES.radius, 'MASK_RADIUS');
+    same(MASK_SHAPE_RANGES.angle, 'MASK_ANGLE');
+    same(MASK_SHAPE_RANGES.feather, 'MASK_FEATHER');
+    same(MASK_ADJUSTMENT_RANGES.temperature, 'MASK_TEMPERATURE');
+    same(MASK_ADJUSTMENT_RANGES.tint, 'MASK_TINT');
+    same(MASK_ADJUSTMENT_RANGES.exposure, 'EXPOSURE');
+    for (const key of TONE_KEYS) {
+      same(MASK_ADJUSTMENT_RANGES[key], 'TONE');
+    }
+    expect(MAX_MASKS).toBe(rustConst(DEVELOP, 'MAX_MASKS'));
+    expect(MAX_MASK_SHAPES).toBe(rustConst(DEVELOP, 'MAX_MASK_SHAPES'));
+    expect(MAX_MASK_NAME_CHARS).toBe(rustConst(DEVELOP, 'MAX_MASK_NAME_CHARS'));
   });
 
   it('match the white balance presets', () => {
