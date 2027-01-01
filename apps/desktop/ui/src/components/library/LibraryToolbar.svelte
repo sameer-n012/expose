@@ -98,9 +98,9 @@
     type="button"
     class="import"
     disabled={library.importing}
-    onclick={() => void library.importPhotos()}
+    onclick={() => library.importPhotos()}
   >
-    {library.importing ? 'Importing…' : 'Import folder…'}
+    {library.importing ? 'Importing…' : 'Import…'}
   </button>
   {#if onexport !== undefined}
     <button type="button" class="import" onclick={onexport}>Export…</button>

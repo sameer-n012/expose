@@ -17,6 +17,8 @@
   import { ExportStore } from '../../lib/stores/export.svelte';
   import ExportDialog from '../export/ExportDialog.svelte';
   import ExportProgress from '../export/ExportProgress.svelte';
+  import ImportDialog from '../import/ImportDialog.svelte';
+  import ImportProgress from '../import/ImportProgress.svelte';
   import { cropModeActions, cropToggleAction, registerActions } from '../../lib/develop/cropActions';
   import { toneActions, wbPickerModeActions } from '../../lib/develop/toneActions';
   import BasicPanel from '../develop/BasicPanel.svelte';
@@ -291,10 +293,17 @@
 {#if exporter.isOpen}
   <ExportDialog store={exporter} />
 {/if}
+{#if library.imports.isOpen}
+  <ImportDialog store={library.imports} />
+{/if}
 {#if editor.leavePrompt !== null}
   <LeaveDialog {editor} />
 {/if}
-<ExportProgress store={exporter} />
+<!-- The job panels stack, so that one panel does not cover the other. -->
+<div class="jobs">
+  <ImportProgress store={library.imports} />
+  <ExportProgress store={exporter} />
+</div>
 <ToastHost store={toasts} />
 
 <style>
@@ -334,6 +343,15 @@
   .edge-left,
   .edge-right {
     width: var(--space-3);
+  }
+  .jobs {
+    position: fixed;
+    left: var(--space-5);
+    bottom: calc(var(--filmstrip-height) + var(--space-5));
+    z-index: calc(var(--z-toast) - 1);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
   }
   .edit-footer {
     padding: 0 var(--space-4) var(--space-3);

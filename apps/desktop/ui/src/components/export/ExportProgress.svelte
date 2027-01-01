@@ -50,11 +50,8 @@
 {/if}
 
 <style>
+  /* The shell places the panel (with the other job panels). */
   .panel {
-    position: fixed;
-    left: var(--space-5);
-    bottom: calc(var(--filmstrip-height) + var(--space-5));
-    z-index: calc(var(--z-toast) - 1);
     width: 320px;
     padding: var(--space-4);
     background: var(--color-bg-panel-raised);

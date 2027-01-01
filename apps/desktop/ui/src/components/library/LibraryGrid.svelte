@@ -119,7 +119,7 @@
 
   function emptyText(): string {
     if (library.folderId === null) {
-      return 'The catalog has no photos. Use "Import folder" to add some.';
+      return 'The catalog has no photos. Use "Import" to add some.';
     }
     return 'No photos match.';
   }

@@ -12,7 +12,12 @@ import { ToastStore } from '../../lib/stores/toasts.svelte';
 import { FakeCatalog, makeFolder, makePhoto, mockElementSize } from '../../test/fakeCatalog';
 import AppShell from '../shell/AppShell.svelte';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage: ((event: unknown) => void) | undefined;
+  },
+}));
 
 let app: AppState;
 let toasts: ToastStore;
@@ -46,6 +51,8 @@ async function press(key: string, init: KeyboardEventInit = {}): Promise<void> {
 }
 
 beforeEach(() => {
+  // The import dialog stores its choices.
+  localStorage.clear();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   useFake(new FakeCatalog(30));
   // 1000 x 600 px viewport: 5 columns, 3 to 4 rows in view.
@@ -317,12 +324,29 @@ describe('rating, flag, and label shortcuts', () => {
 });
 
 describe('import', () => {
+  const toolbarButton = (): HTMLButtonElement => screen.getByRole('button', { name: 'Import…' });
+  const inDialog = () => within(screen.getByRole('dialog', { name: 'Import' }));
+
+  /** Opens the dialog from the toolbar and chooses the source folder. */
+  async function openWithSource(): Promise<void> {
+    await fireEvent.click(toolbarButton());
+    await fireEvent.click(inDialog().getByRole('button', { name: 'Choose source folder…' }));
+    await waitFor(() => expect(screen.getByTestId('import-source').textContent).toContain('/photos/new'));
+  }
+
+  /** Imports the picked folder in place, with the default choices. */
+  async function addPhotos(): Promise<void> {
+    await openWithSource();
+    await fireEvent.click(inDialog().getByRole('button', { name: 'Add photos' }));
+  }
+
   it('imports the picked folder, shows the report, and loads the tree and grid again', async () => {
     fake.report = { root: '/photos/new', added: 12, skipped: 3, ignored: 0, addedIds: [], errors: [] };
     await renderLibrary();
     const before = fake.callsOf('folder_tree').length;
-    await fireEvent.click(screen.getByRole('button', { name: 'Import folder…' }));
+    await addPhotos();
     await waitFor(() => expect(toasts.items).toHaveLength(1));
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(toasts.items[0]).toMatchObject({ kind: 'success', message: 'Imported 12 photos. Skipped 3. Errors: 0.' });
     expect(fake.callsOf('import_folder')[0]?.args).toEqual({ path: '/photos/new', recursive: true });
     await waitFor(() => expect(fake.callsOf('folder_tree').length).toBe(before + 1));
@@ -338,7 +362,7 @@ describe('import', () => {
       errors: [{ path: '/photos/new/bad.jpg', message: 'Unreadable file.' }],
     };
     await renderLibrary();
-    await fireEvent.click(screen.getByRole('button', { name: 'Import folder…' }));
+    await addPhotos();
     await waitFor(() => expect(toasts.items).toHaveLength(1));
     expect(toasts.items[0]).toMatchObject({ kind: 'warning', detail: '/photos/new/bad.jpg: Unreadable file.' });
   });
@@ -346,11 +370,16 @@ describe('import', () => {
   it('does nothing if the user cancels the picker', async () => {
     fake.pickedPath = null;
     await renderLibrary();
-    await fireEvent.click(screen.getByRole('button', { name: 'Import folder…' }));
+    await fireEvent.click(toolbarButton());
+    await fireEvent.click(inDialog().getByRole('button', { name: 'Choose source folder…' }));
     await waitFor(() => expect(fake.callsOf('pick_folder')).toHaveLength(1));
+    const start = inDialog().getByRole('button', { name: 'Add photos' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    await fireEvent.click(inDialog().getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(fake.callsOf('import_folder')).toHaveLength(0);
     expect(toasts.items).toHaveLength(0);
-    expect((screen.getByRole('button', { name: 'Import folder…' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(toolbarButton().disabled).toBe(false);
   });
 
   it('disables the button while the import runs', async () => {
@@ -364,20 +393,69 @@ describe('import', () => {
         : inner(command, args),
     );
     await renderLibrary();
-    await fireEvent.click(screen.getByRole('button', { name: 'Import folder…' }));
+    await addPhotos();
     const busy = await screen.findByRole('button', { name: 'Importing…' });
     expect((busy as HTMLButtonElement).disabled).toBe(true);
     finish({ root: '/x', added: 0, skipped: 0, ignored: 0, addedIds: [], errors: [] });
-    await screen.findByRole('button', { name: 'Import folder…' });
-    expect((screen.getByRole('button', { name: 'Import folder…' }) as HTMLButtonElement).disabled).toBe(false);
+    await waitFor(() => expect(toolbarButton().disabled).toBe(false));
   });
 
-  it('shows a toast if the import fails', async () => {
+  it('shows the error in the dialog if the import fails', async () => {
     fake.failing.add('import_folder');
     await renderLibrary();
-    await fireEvent.click(screen.getByRole('button', { name: 'Import folder…' }));
-    await waitFor(() => expect(toasts.items[0]?.message).toBe('Import photos failed.'));
-    expect((screen.getByRole('button', { name: 'Import folder…' }) as HTMLButtonElement).disabled).toBe(false);
+    await addPhotos();
+    await waitFor(() =>
+      expect(screen.getByTestId('import-error').textContent).toContain('import_folder failed in the test'),
+    );
+    expect(screen.getByRole('dialog', { name: 'Import' })).toBeTruthy();
+    expect(toolbarButton().disabled).toBe(false);
+  });
+
+  it('runs a copy job next to an export job and loads the library again at the end', async () => {
+    await renderLibrary();
+    await openWithSource();
+    await fireEvent.click(inDialog().getByRole('radio', { name: 'Copy' }));
+    fake.pickedPath = '/pictures';
+    await fireEvent.click(inDialog().getByRole('button', { name: 'Choose destination folder…' }));
+    const start = inDialog().getByRole('button', { name: 'Copy photos' }) as HTMLButtonElement;
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await fireEvent.click(start);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(fake.callsOf('import_start')[0]?.args['request']).toEqual({
+      source: '/photos/new',
+      destination: '/pictures',
+      recursive: true,
+      mode: 'copy',
+      layout: 'yearDay',
+    });
+
+    fake.emitImport({ kind: 'started', jobId: 7, total: 4 });
+    fake.emitImport({ kind: 'progress', jobId: 7, done: 1, total: 4, fileName: 'IMG_1.jpg' });
+    const panel = await screen.findByTestId('import-progress');
+    expect(within(panel).getByTestId('import-count-text').textContent).toBe('1 / 4');
+    expect(within(panel).getByTestId('import-file').textContent).toBe('IMG_1.jpg');
+    // Both job panels are in one stack, so that they do not cover each other.
+    expect(panel.parentElement?.classList.contains('jobs')).toBe(true);
+
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }));
+    expect(fake.callsOf('import_cancel')[0]?.args).toEqual({ jobId: 7 });
+
+    const before = fake.callsOf('folder_tree').length;
+    fake.emitImport({
+      kind: 'finished',
+      jobId: 7,
+      imported: 1,
+      skipped: 0,
+      failed: 0,
+      moved: 0,
+      cancelled: true,
+      destination: '/pictures',
+      issues: [],
+      issueCount: 0,
+    });
+    await waitFor(() => expect(screen.queryByTestId('import-progress')).toBeNull());
+    await waitFor(() => expect(fake.callsOf('folder_tree').length).toBe(before + 1));
+    expect(toolbarButton().disabled).toBe(false);
   });
 });
 
