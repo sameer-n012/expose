@@ -29,9 +29,21 @@
 //! - **Clamp:** a finite slider value outside its range is clamped to the
 //!   range (see [`ranges`]).
 //! - **Error:** a NaN or infinite value, an invalid tone curve, an invalid
-//!   crop rectangle, an invalid aspect ratio, or an unsupported version
-//!   gives a [`CoreError`].
+//!   crop rectangle, an invalid aspect ratio, an invalid mask list, or an
+//!   unsupported version gives a [`CoreError`].
+//!
+//! # Versions
+//!
+//! | Version | Change                                        |
+//! | ------- | --------------------------------------------- |
+//! | 1       | First version                                 |
+//! | 2       | Local masks ([`DevelopSettings::masks`])      |
+//!
+//! Settings of version 1 load without a change and keep version 1 while they
+//! have no masks. `validate` sets version 2 when there is a mask, so that an
+//! older build refuses the settings and does not remove the masks silently.
 
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
@@ -39,10 +51,23 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, CoreResult};
 
 /// The current schema version of [`DevelopSettings`].
-pub const DEVELOP_SETTINGS_VERSION: u32 = 1;
+pub const DEVELOP_SETTINGS_VERSION: u32 = 2;
+
+/// The lowest schema version that can hold local masks.
+const MASKS_VERSION: u32 = 2;
 
 /// The maximum number of control points in one tone curve channel.
 pub const MAX_CURVE_POINTS: usize = 32;
+
+/// The maximum number of local masks of one photo.
+pub const MAX_MASKS: usize = 32;
+
+/// The maximum number of shapes in one local mask.
+pub const MAX_MASK_SHAPES: usize = 16;
+
+/// The maximum length of a mask name, in characters. `validate` cuts a
+/// longer name.
+pub const MAX_MASK_NAME_CHARS: usize = 100;
 
 /// Permitted ranges of the develop sliders. `validate` clamps to these.
 pub mod ranges {
@@ -67,6 +92,19 @@ pub mod ranges {
     pub const SHARPEN_DETAIL: RangeInclusive<f32> = 0.0..=100.0;
     /// Sharpening masking.
     pub const SHARPEN_MASKING: RangeInclusive<f32> = 0.0..=100.0;
+    /// Each coordinate of a mask point, relative to the full source frame.
+    /// A point can be outside the photo.
+    pub const MASK_POSITION: RangeInclusive<f32> = -1.0..=2.0;
+    /// Each radius of a radial gradient, relative to the source long edge.
+    pub const MASK_RADIUS: RangeInclusive<f32> = 0.001..=2.0;
+    /// Angle of a radial gradient, in degrees.
+    pub const MASK_ANGLE: RangeInclusive<f32> = -180.0..=180.0;
+    /// Feather of a radial gradient.
+    pub const MASK_FEATHER: RangeInclusive<f32> = 0.0..=100.0;
+    /// Relative temperature of a mask. Positive is warmer.
+    pub const MASK_TEMPERATURE: RangeInclusive<f32> = -100.0..=100.0;
+    /// Relative tint of a mask. Positive is more magenta.
+    pub const MASK_TINT: RangeInclusive<f32> = -100.0..=100.0;
 }
 
 /// Returns an error if `value` is not finite. Otherwise clamps it to `range`.
@@ -99,6 +137,8 @@ pub struct DevelopSettings {
     pub crop: Crop,
     /// Sharpening.
     pub sharpening: Sharpening,
+    /// Local masks, in render order. At most [`MAX_MASKS`]. Default: empty.
+    pub masks: Vec<Mask>,
 }
 
 impl Default for DevelopSettings {
@@ -110,6 +150,7 @@ impl Default for DevelopSettings {
             tone_curve: ToneCurve::default(),
             crop: Crop::default(),
             sharpening: Sharpening::default(),
+            masks: Vec::new(),
         }
     }
 }
@@ -117,7 +158,7 @@ impl Default for DevelopSettings {
 impl DevelopSettings {
     /// Checks all values. Clamps finite out-of-range slider values, and
     /// returns an error for values that cannot be repaired (see the module
-    /// documentation).
+    /// documentation). Settings with masks get at least version 2.
     ///
     /// If the function returns an error, `self` is not changed.
     pub fn validate(&mut self) -> CoreResult<()> {
@@ -142,6 +183,10 @@ impl DevelopSettings {
         out.tone_curve.validate()?;
         out.crop.validate()?;
         out.sharpening.validate()?;
+        validate_masks(&mut out.masks)?;
+        if !out.masks.is_empty() {
+            out.version = out.version.max(MASKS_VERSION);
+        }
         *self = out;
         Ok(())
     }
@@ -502,6 +547,249 @@ impl Sharpening {
     }
 }
 
+/// One local mask: an area of the photo with its own adjustments.
+///
+/// The area is the union of the shapes (the highest weight of all shapes).
+/// The adjustments run after the global tone stages and before sharpening.
+/// A mask with no shapes has no effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mask {
+    /// Identity of the mask. It must be more than 0 and unique in the list.
+    /// The default (0) is not valid, so a mask without an ID is an error.
+    pub id: u32,
+    /// Display name, at most [`MAX_MASK_NAME_CHARS`] characters.
+    pub name: String,
+    /// `false` turns the mask off. Default: `true`.
+    pub enabled: bool,
+    /// The shapes, at most [`MAX_MASK_SHAPES`].
+    pub shapes: Vec<MaskShape>,
+    /// The adjustments inside the area.
+    pub adjustments: MaskAdjustments,
+}
+
+impl Default for Mask {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            enabled: true,
+            shapes: Vec::new(),
+            adjustments: MaskAdjustments::default(),
+        }
+    }
+}
+
+impl Mask {
+    fn validate(&mut self) -> CoreResult<()> {
+        if self.id == 0 {
+            return Err(CoreError::InvalidMask {
+                reason: "the ID is 0 or missing",
+            });
+        }
+        if self.shapes.len() > MAX_MASK_SHAPES {
+            return Err(CoreError::InvalidMask {
+                reason: "more than the maximum number of shapes",
+            });
+        }
+        // `nth` gives the byte index of the first character after the limit.
+        if let Some((end, _)) = self.name.char_indices().nth(MAX_MASK_NAME_CHARS) {
+            self.name.truncate(end);
+        }
+        for shape in &mut self.shapes {
+            shape.validate()?;
+        }
+        self.adjustments.validate()
+    }
+}
+
+fn validate_masks(masks: &mut [Mask]) -> CoreResult<()> {
+    if masks.len() > MAX_MASKS {
+        return Err(CoreError::InvalidMask {
+            reason: "more than the maximum number of masks",
+        });
+    }
+    let mut ids = HashSet::with_capacity(masks.len());
+    for mask in masks {
+        mask.validate()?;
+        if !ids.insert(mask.id) {
+            return Err(CoreError::InvalidMask {
+                reason: "two masks have the same ID",
+            });
+        }
+    }
+    Ok(())
+}
+
+/// One shape of a [`Mask`]. In JSON, the field `kind` selects the variant.
+///
+/// A point is `[x, y]` in `0..=1` of each axis of the full source frame:
+/// after the EXIF orientation, and before flip, straighten, and crop. Thus a
+/// mask stays on its subject when the crop changes. A point can be outside
+/// the frame ([`ranges::MASK_POSITION`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MaskShape {
+    /// A linear gradient.
+    Linear(LinearGradient),
+    /// A radial gradient.
+    Radial(RadialGradient),
+}
+
+impl MaskShape {
+    fn validate(&mut self) -> CoreResult<()> {
+        match self {
+            Self::Linear(shape) => {
+                clamp_point("mask.linear.start", &mut shape.start)?;
+                clamp_point("mask.linear.end", &mut shape.end)
+            }
+            Self::Radial(shape) => {
+                clamp_point("mask.radial.center", &mut shape.center)?;
+                for radius in &mut shape.radius {
+                    clamp_finite("mask.radial.radius", radius, &ranges::MASK_RADIUS)?;
+                }
+                clamp_finite("mask.radial.angle", &mut shape.angle, &ranges::MASK_ANGLE)?;
+                clamp_finite(
+                    "mask.radial.feather",
+                    &mut shape.feather,
+                    &ranges::MASK_FEATHER,
+                )
+            }
+        }
+    }
+}
+
+fn clamp_point(name: &'static str, point: &mut [f32; 2]) -> CoreResult<()> {
+    for value in point {
+        clamp_finite(name, value, &ranges::MASK_POSITION)?;
+    }
+    Ok(())
+}
+
+/// A linear gradient: weight 1 at `start` and behind it, 0 at `end` and
+/// after it, and a smooth ramp between them. The lines of equal weight are
+/// perpendicular to the direction from `start` to `end` in pixels.
+///
+/// When `start` and `end` are the same point, the shape has no direction. It
+/// then selects nothing, also with `invert`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinearGradient {
+    /// The point where the ramp starts (weight 1). Default: top center.
+    pub start: [f32; 2],
+    /// The point where the ramp ends (weight 0). Default: image center.
+    pub end: [f32; 2],
+    /// Use `1 - weight`. Default: `false`.
+    pub invert: bool,
+}
+
+impl Default for LinearGradient {
+    fn default() -> Self {
+        Self {
+            start: [0.5, 0.0],
+            end: [0.5, 0.5],
+            invert: false,
+        }
+    }
+}
+
+/// A radial gradient: weight 1 inside an ellipse and 0 outside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadialGradient {
+    /// The center. Default: image center.
+    pub center: [f32; 2],
+    /// The radii `[x, y]` before the rotation, as parts of the source **long
+    /// edge**, in [`ranges::MASK_RADIUS`]. Default: 0.25 each (a circle).
+    pub radius: [f32; 2],
+    /// Rotation of the ellipse in degrees, clockwise in the source frame, in
+    /// [`ranges::MASK_ANGLE`]. Default: 0.
+    pub angle: f32,
+    /// Softness of the edge, in [`ranges::MASK_FEATHER`]. 0 is a hard edge.
+    /// 100 is a ramp from the center to the edge. Default: 50.
+    pub feather: f32,
+    /// Use `1 - weight`. Default: `false`.
+    pub invert: bool,
+}
+
+impl Default for RadialGradient {
+    fn default() -> Self {
+        Self {
+            center: [0.5, 0.5],
+            radius: [0.25, 0.25],
+            angle: 0.0,
+            feather: 50.0,
+            invert: false,
+        }
+    }
+}
+
+/// The adjustments of a [`Mask`]. All defaults are 0 (no change).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaskAdjustments {
+    /// Exposure in EV (stops), in [`ranges::EXPOSURE`].
+    pub exposure: f32,
+    /// Contrast, in [`ranges::TONE`].
+    pub contrast: f32,
+    /// Highlights, in [`ranges::TONE`].
+    pub highlights: f32,
+    /// Shadows, in [`ranges::TONE`].
+    pub shadows: f32,
+    /// Whites, in [`ranges::TONE`].
+    pub whites: f32,
+    /// Blacks, in [`ranges::TONE`].
+    pub blacks: f32,
+    /// Relative temperature, in [`ranges::MASK_TEMPERATURE`]. Positive is
+    /// warmer.
+    pub temperature: f32,
+    /// Relative tint, in [`ranges::MASK_TINT`]. Positive is more magenta.
+    pub tint: f32,
+}
+
+impl MaskAdjustments {
+    /// Returns `true` when all values are 0 (no change to the image).
+    pub fn is_identity(&self) -> bool {
+        let Self {
+            exposure,
+            contrast,
+            highlights,
+            shadows,
+            whites,
+            blacks,
+            temperature,
+            tint,
+        } = *self;
+        [
+            exposure,
+            contrast,
+            highlights,
+            shadows,
+            whites,
+            blacks,
+            temperature,
+            tint,
+        ]
+        .iter()
+        .all(|value| *value == 0.0)
+    }
+
+    fn validate(&mut self) -> CoreResult<()> {
+        clamp_finite("mask.exposure", &mut self.exposure, &ranges::EXPOSURE)?;
+        clamp_finite("mask.contrast", &mut self.contrast, &ranges::TONE)?;
+        clamp_finite("mask.highlights", &mut self.highlights, &ranges::TONE)?;
+        clamp_finite("mask.shadows", &mut self.shadows, &ranges::TONE)?;
+        clamp_finite("mask.whites", &mut self.whites, &ranges::TONE)?;
+        clamp_finite("mask.blacks", &mut self.blacks, &ranges::TONE)?;
+        clamp_finite(
+            "mask.temperature",
+            &mut self.temperature,
+            &ranges::MASK_TEMPERATURE,
+        )?;
+        clamp_finite("mask.tint", &mut self.tint, &ranges::MASK_TINT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,14 +889,14 @@ mod tests {
     #[test]
     fn unknown_fields_are_ignored_but_newer_version_is_rejected() {
         let mut d: DevelopSettings = serde_json::from_str(
-            r#"{"version":2,"future_panel":{"x":1},"tone":{"exposure":1.0,"future":3}}"#,
+            r#"{"version":3,"future_panel":{"x":1},"tone":{"exposure":1.0,"future":3}}"#,
         )
         .unwrap();
         assert!((d.tone.exposure - 1.0).abs() < f32::EPSILON);
         assert_eq!(
             d.validate(),
             Err(CoreError::UnsupportedVersion {
-                found: 2,
+                found: 3,
                 supported: DEVELOP_SETTINGS_VERSION
             })
         );
@@ -722,6 +1010,175 @@ mod tests {
             height: 1,
         };
         assert!(matches!(d.validate(), Err(CoreError::InvalidCrop { .. })));
+    }
+
+    fn mask(id: u32) -> Mask {
+        Mask {
+            id,
+            name: format!("Mask {id}"),
+            shapes: vec![
+                MaskShape::Linear(LinearGradient::default()),
+                MaskShape::Radial(RadialGradient::default()),
+            ],
+            ..Mask::default()
+        }
+    }
+
+    fn with_masks(masks: Vec<Mask>) -> DevelopSettings {
+        DevelopSettings {
+            masks,
+            ..DevelopSettings::default()
+        }
+    }
+
+    #[test]
+    fn mask_json_has_the_contract_shape() {
+        let json = serde_json::json!([{
+            "id": 1, "name": "Mask 1", "enabled": true,
+            "shapes": [
+                {"kind": "linear", "start": [0.25, 0.5], "end": [0.5, 0.75], "invert": false},
+                {"kind": "radial", "center": [0.5, 0.25], "radius": [0.125, 0.25],
+                 "angle": 30.0, "feather": 50.0, "invert": true}
+            ],
+            "adjustments": {
+                "exposure": 1.5, "contrast": 0.0, "highlights": -20.0, "shadows": 0.0,
+                "whites": 0.0, "blacks": 0.0, "temperature": 10.0, "tint": -5.0
+            }
+        }]);
+        let mut d: DevelopSettings =
+            serde_json::from_value(serde_json::json!({ "version": 2, "masks": json })).unwrap();
+        d.validate().unwrap();
+        // Same names and values, and no other fields.
+        assert_eq!(serde_json::to_value(&d).unwrap()["masks"], json);
+        let text = serde_json::to_string(&d).unwrap();
+        assert_eq!(serde_json::from_str::<DevelopSettings>(&text).unwrap(), d);
+        assert!(!d.masks[0].adjustments.is_identity());
+        assert!(MaskAdjustments::default().is_identity());
+        // An unknown shape is not removed silently.
+        assert!(serde_json::from_str::<MaskShape>(r#"{"kind":"brush"}"#).is_err());
+    }
+
+    #[test]
+    fn mask_version_rules() {
+        let mut old: DevelopSettings =
+            serde_json::from_str(r#"{"version":1,"tone":{"exposure":1.5}}"#).unwrap();
+        assert!(old.masks.is_empty());
+        old.validate().unwrap();
+        assert_eq!(old.version, 1);
+        old.masks.push(mask(1));
+        old.validate().unwrap();
+        assert_eq!(old.version, 2);
+        old.version = 3;
+        assert!(matches!(
+            old.validate(),
+            Err(CoreError::UnsupportedVersion { found: 3, .. })
+        ));
+    }
+
+    #[test]
+    fn mask_list_rules() {
+        let max = u32::try_from(MAX_MASKS).unwrap();
+        assert!(with_masks((1..=max).map(mask).collect()).validate().is_ok());
+        let mut full = mask(1);
+        full.shapes = vec![MaskShape::Linear(LinearGradient::default()); MAX_MASK_SHAPES];
+        assert!(with_masks(vec![full.clone()]).validate().is_ok());
+        full.shapes.extend_from_within(..1);
+        for bad in [
+            (1..=max + 1).map(mask).collect(),
+            vec![full],
+            vec![mask(0)],
+            vec![mask(4), mask(5), mask(4)],
+        ] {
+            assert!(matches!(
+                with_masks(bad).validate(),
+                Err(CoreError::InvalidMask { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn mask_values_are_clamped_and_long_names_are_cut() {
+        let mut m = mask(1);
+        m.name = "é".repeat(MAX_MASK_NAME_CHARS + 5);
+        m.shapes = vec![
+            MaskShape::Linear(LinearGradient {
+                start: [-7.0, 0.5],
+                end: [0.5, 9.0],
+                invert: false,
+            }),
+            MaskShape::Radial(RadialGradient {
+                center: [3.0, -3.0],
+                radius: [0.0, 5.0],
+                angle: 270.0,
+                feather: -1.0,
+                invert: false,
+            }),
+        ];
+        m.adjustments = MaskAdjustments {
+            exposure: 9.0,
+            tint: -300.0,
+            ..MaskAdjustments::default()
+        };
+        let mut d = with_masks(vec![m]);
+        d.validate().unwrap();
+        let m = &d.masks[0];
+        assert_eq!(m.name, "é".repeat(MAX_MASK_NAME_CHARS));
+        assert_eq!(
+            m.shapes,
+            [
+                MaskShape::Linear(LinearGradient {
+                    start: [-1.0, 0.5],
+                    end: [0.5, 2.0],
+                    invert: false,
+                }),
+                MaskShape::Radial(RadialGradient {
+                    center: [2.0, -1.0],
+                    radius: [0.001, 2.0],
+                    angle: 180.0,
+                    feather: 0.0,
+                    invert: false,
+                }),
+            ]
+        );
+        assert_eq!(
+            m.adjustments,
+            MaskAdjustments {
+                exposure: 5.0,
+                tint: -100.0,
+                ..MaskAdjustments::default()
+            }
+        );
+    }
+
+    #[test]
+    fn non_finite_mask_values_are_errors() {
+        let linear = |start| {
+            MaskShape::Linear(LinearGradient {
+                start,
+                ..LinearGradient::default()
+            })
+        };
+        let radial = |radius| {
+            MaskShape::Radial(RadialGradient {
+                radius,
+                ..RadialGradient::default()
+            })
+        };
+        for shape in [linear([0.0, f32::NAN]), radial([f32::INFINITY, 0.1])] {
+            let mut d = with_masks(vec![Mask {
+                shapes: vec![shape],
+                ..mask(1)
+            }]);
+            assert!(matches!(d.validate(), Err(CoreError::NonFinite { .. })));
+        }
+        let mut d = with_masks(vec![mask(1)]);
+        d.masks[0].adjustments.temperature = f32::NAN;
+        assert_eq!(
+            d.validate(),
+            Err(CoreError::NonFinite {
+                name: "mask.temperature"
+            })
+        );
     }
 
     #[test]

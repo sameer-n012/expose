@@ -96,6 +96,13 @@ pub enum CoreError {
         reason: &'static str,
     },
 
+    /// The list of local masks has a structural problem.
+    #[error("invalid mask: {reason}")]
+    InvalidMask {
+        /// Description of the problem.
+        reason: &'static str,
+    },
+
     /// The outlines of an image have more points than the permitted limit.
     #[error("the outline has more than {limit} points")]
     ContourTooLarge {
