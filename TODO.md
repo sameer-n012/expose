@@ -10,7 +10,7 @@ Operator checks in the real webview (2026-10-04/05): loupe view, Grid/Loupe keys
 
 ## In progress
 
-- **develop-local-masks** step 1, UI part (gradient tools, masks panel), 2027-01-01. The render part is merged (PR #127).
+- **develop-local-masks** step 2 (brush): render in the crates, 2027-01-01. Then the brush UI.
 
 ## Next (suggested order)
 
@@ -50,11 +50,13 @@ Model hint: **S** = easier task (use the sonnet model), **O** = hard task (use t
    - Follow-ups: keep the steps after a restart (catalog schema change; operator decision).
 18. [ ] **develop-before-after-check** (operator) — check in the real webview: `\` (Before), `Y` (Side by side), `Shift+Y` (Split), and the control below the image; with a cropped and straightened photo, both images have the same size and position; drag the divider, and move it with the arrow keys; a slider drag in Split is as smooth as in After; an edit or undo in Before goes back to After; the crop tool shows the normal view, and the mode comes back after it; the mode stays on the next photo; the neutral picker works in Split. After the check, mark "Before/after view" in `FEATURES.md` (ADR 0036).
    - Follow-ups: a selectable before state (history step or snapshot); a horizontal split.
-19. [ ] **develop-local-masks** (O) — brush, linear gradient, and radial gradient masks in Develop (P1). ADR 0037 (accepted by the operator, 2027-01-01). Steps: (1) settings types + gradients in the crates, then the UI; (2) brush; (3) auto-mask edges.
+19. [ ] **develop-local-masks** (O) — brush, linear gradient, and radial gradient masks in Develop (P1). ADR 0037 (accepted by the operator, 2027-01-01). Step 1 (gradients) is done. Open: (2) brush; (3) auto-mask edges.
 20. [ ] **library-filmstrip-check** (operator) — check in the real webview: the strip shows the photos of the current library view in all modules; click, `Mod`+click, Shift+click; Develop and the loupe follow the click; Left / Right after a click step one photo; mouse wheel and trackpad scroll; the look with scroll bars that always show; hide and show the strip; speed with a large library. In the Editor, a click changes only the selection when a tab is open; with no tab, the photo opens (the auto-open rule of the Editor). Also check that the arrow keys work in the transform and crop tools again after a click on the canvas. After the check, mark "Filmstrip" in `FEATURES.md`.
 21. [ ] **import-copy-move-check** (operator) — use a folder with spare copies, not original photos. Check in the real webview: "Import…" opens the dialog; Add works as before; Copy and Move into each folder structure (year and day, year and month, day, one folder); the progress panel and Cancel (also together with a running export); the warning text of Move; Enter does not start a Move, except on the focused "Move photos" button; the dialog does not open with Move; a second import of the same folder; a file that is in the catalog already stays in a Move; the folder paths in the import and export dialogs. After the check, mark "Import with copy/move to a managed folder structure (date-based templates)" in `FEATURES.md` (ADR 0038).
    - Follow-ups: keep extended attributes (for example Finder tags) and the creation date in a copy (operator decision, see "Open operator decisions"); the leading `/` of a path can show at the wrong end in the import and export dialogs (`direction: rtl`; S); use the local date for files without a capture time (now UTC; S).
 22. [ ] **preferences** — preferences window (P1: cache location, performance, defaults). No code yet; write the ADR first.
+23. [ ] **develop-gradient-masks-check** (operator) — check in the real webview: `M` and `Shift+M` (or the buttons in the Masks panel), then a drag on the photo; on a photo with a crop, a straighten angle, and a flip, turn on `O` and compare the red area with the visible effect; the handles (move, ends, radii, rotation) with the mouse and the arrow keys; Invert, Feather, the eight sliders, enable, rename, delete (`Delete`); `Escape` during a drag removes the new mask; one drag = one undo step; the mask in the loupe at 1:1 and in an export; the handles go away in the crop tool and in the before/after views; a smooth drag with the red area on. After the check, mark "Linear gradient mask" and "Radial gradient mask" in `FEATURES.md` (ADR 0037).
+   - Follow-ups (S): `components/modules/panelSections.ts` does not name the Masks panel in its comment; a handle outside the preview box is not reachable with the mouse.
 
 ### Follow-ups from editor-gpu (ADR 0012)
 
@@ -89,6 +91,7 @@ Model hint: **S** = easier task (use the sonnet model), **O** = hard task (use t
 
 ## Done
 
+- [x] **develop-local-masks, gradient UI** (PR #132, ADR 0037) — `lib/develop/masks.ts`, `maskGeometry.ts` (`MaskView`), `maskActions.ts`, `components/develop/MasksPanel.svelte`, `MaskOverlay.svelte`, `DevelopHistory.{hold, release}`. Waits for the operator check (item 23 in "Next").
 - [x] **import-copy-move** (PRs #129, #130, ADR 0038) — shell `import_job/` (`files.rs` copy with check, `job.rs`, `catalog.rs`, `layout.rs`, `request.rs`), `import_start` / `import_cancel`; UI `lib/import/`, `lib/stores/import.svelte.ts`, `components/import/`. Waits for the operator check (item 21 in "Next").
 - [x] **white-balance-tint-direction** (PR #128) — a positive tint made the photo greener; now it makes the photo more magenta. Saved settings are not converted (operator decision).
 - [x] **develop-local-masks, render part** (PR #127, ADR 0037) — `DevelopSettings.masks` (settings version 2), `expose-develop` `mask.rs`, `mask_gpu.rs`, `shaders/mask.wgsl`, `Pipeline::{develop_region_cpu, develop_gpu_region}`. At 2560 × 1600: 1 mask adds about 1 ms, 32 masks add 5 to 7 ms for each frame.
