@@ -22,6 +22,8 @@
   import BasicPanel from '../develop/BasicPanel.svelte';
   import CropPanel from '../develop/CropPanel.svelte';
   import DetailPanel from '../develop/DetailPanel.svelte';
+  import MasksPanel from '../develop/MasksPanel.svelte';
+  import { maskModeActions, maskToolActions } from '../../lib/develop/maskActions';
   import DevelopHistoryPanel from '../develop/HistoryPanel.svelte';
   import { historyActions } from '../../lib/develop/historyActions';
   import { compareActions } from '../../lib/develop/compareActions';
@@ -131,8 +133,10 @@
   $effect(() => registerActions(registry, historyActions(develop)));
   // The before and after view: `\`, `Y`, and `Shift+Y`.
   $effect(() => registerActions(registry, compareActions(develop)));
-  // The keys of the active tool. One effect for both tools: both use `Escape`,
-  // so the keys of one must be removed before the keys of the other are added.
+  // The draw modes of the local masks: `M` and `Shift+M`.
+  $effect(() => registerActions(registry, maskToolActions(develop)));
+  // The keys of the active tool. One effect for all tools: they share `Escape`
+  // and `O`, so the keys of one must be removed before the next are added.
   $effect(() => {
     if (develop.cropActive) {
       return registerActions(registry, cropModeActions(develop));
@@ -140,7 +144,8 @@
     if (develop.wbPicking) {
       return registerActions(registry, wbPickerModeActions(develop));
     }
-    return;
+    const state = { drawing: develop.maskTool !== null, selected: develop.selectedMaskId !== null };
+    return registerActions(registry, maskModeActions(develop, state));
   });
 
   // `Mod+Shift+R` resets all develop settings (a no-op at defaults).
@@ -219,6 +224,7 @@
           <BasicPanel {develop} />
           <ToneCurvePanel {develop} />
           <DetailPanel {develop} />
+          <MasksPanel {develop} />
           <PanelSections sections={PANEL_SECTIONS.develop.right} />
           <ResetAllPanel {develop} />
           <div class="edit-footer">

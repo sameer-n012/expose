@@ -16,8 +16,11 @@
   For the crop tool, `applyGeometry = false` requests frames of the full
   image, `geometry` is the flip and angle that CSS shows (about the center),
   and `overlay` draws on top of the image rect (the session aspect, scaled
-  to fit, and zoomed out with the canvas for large angles). A request with the same session and the same settings as the
-  last one is not sent again.
+  to fit, and zoomed out with the canvas for large angles). The mask overlay
+  lies on frames with geometry and gives their size as `overlayShape`.
+
+  A request with the same session and the same settings as the last one is not
+  sent again.
 
   For the before and after view, `ontarget` gives the computed target and a
   second canvas takes it as `longEdge`, so both get frames of one size.
@@ -86,6 +89,12 @@
     padded?: boolean;
     /** Drawn over the image rect (in CSS pixels of the stage), when set. */
     overlay?: Snippet<[ScreenRect]> | undefined;
+    /**
+     * The size (aspect ratio) of the image under the overlay. Set it for an
+     * overlay on frames with geometry, which have the aspect ratio of the
+     * crop. Default: the session size.
+     */
+    overlayShape?: Size | undefined;
     /** When set, a click on the image calls it with the point in `0..1` of the frame. */
     onpick?: ((x: number, y: number) => void) | undefined;
     /** The accessible name of the canvas. */
@@ -111,6 +120,7 @@
     geometry = null,
     padded = false,
     overlay,
+    overlayShape,
     onpick,
     label = 'Develop preview',
     longEdge,
@@ -123,9 +133,14 @@
   let stageSize = $state({ width: 0, height: 0 });
   let canvas: HTMLCanvasElement | undefined = $state();
 
-  /** The image rect in the stage (session aspect, scaled to fit). */
+  /** The image rect in the stage (aspect of `overlayShape` or of the session, scaled to fit). */
   const content: ScreenRect = $derived(
-    containRect(stageSize.width, stageSize.height, session?.width ?? 0, session?.height ?? 0),
+    containRect(
+      stageSize.width,
+      stageSize.height,
+      (overlayShape ?? session)?.width ?? 0,
+      (overlayShape ?? session)?.height ?? 0,
+    ),
   );
   /** The zoom-out that keeps the rotated image inside the stage. */
   const zoom = $derived(geometry === null ? 1 : rotatedFitScale(geometry.angle, content, stageSize));

@@ -7,6 +7,8 @@
 
   In crop mode the preview shows the full image without geometry. CSS
   shows the flip and the rotation, and the crop frame overlay is on top.
+  In the normal view, the overlay of the local masks is on top while a mask is
+  selected or a draw mode is on (`develop.maskOverlayVisible`).
 
   Before and after (`develop.compareMode`): `before` gives the before state
   to the main canvas. `split` and `side` add a second canvas for the before
@@ -22,12 +24,14 @@
   import { withoutCrop } from '../../lib/develop/crop';
   import { containRect, type ScreenRect } from '../../lib/develop/cropView';
   import { HistogramFeed } from '../../lib/develop/histogram';
+  import { croppedSize } from '../../lib/develop/maskGeometry';
   import type { PresentedEvent } from '../../lib/develop/presenter';
   import type { Size } from '../../lib/develop/size';
   import { selectTransport, type DevelopSettingsJson } from '../../lib/develop/transport';
   import type { DevelopStore } from '../../lib/stores/develop.svelte';
   import CompareControl from '../develop/CompareControl.svelte';
   import CropOverlay from '../develop/CropOverlay.svelte';
+  import MaskOverlay from '../develop/MaskOverlay.svelte';
   import PreviewCanvas from '../develop/PreviewCanvas.svelte';
   import SplitDivider from '../develop/SplitDivider.svelte';
 
@@ -96,6 +100,11 @@
       frameShape?.height ?? develop.session?.height ?? 0,
     ),
   );
+  /** The size of the cropped photo, for the mask overlay. It follows the settings, not the last frame. */
+  const cropped = $derived.by(() => {
+    const { crop, frameSize } = develop;
+    return crop === null || frameSize === null ? undefined : croppedSize(crop, frameSize);
+  });
   /** The right edge of the before image in the split view, in pane pixels. */
   const cut = $derived(content.x + develop.compareSplit * content.width);
 
@@ -110,6 +119,10 @@
 
 {#snippet cropOverlay(content: ScreenRect)}
   <CropOverlay {develop} {content} />
+{/snippet}
+
+{#snippet maskOverlay(content: ScreenRect)}
+  <MaskOverlay {develop} {content} />
 {/snippet}
 
 <div class="develop">
@@ -131,7 +144,8 @@
           applyGeometry={!cropping}
           {geometry}
           padded={cropping}
-          overlay={cropping ? cropOverlay : undefined}
+          overlay={cropping ? cropOverlay : develop.maskOverlayVisible ? maskOverlay : undefined}
+          overlayShape={cropping ? undefined : cropped}
           layout={mode === 'side' ? 'half' : 'full'}
           ontarget={(value) => (longEdge = value)}
           {onframe}

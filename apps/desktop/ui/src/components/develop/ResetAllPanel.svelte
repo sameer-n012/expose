@@ -1,6 +1,6 @@
 <!--
   Footer of the Develop right column: one button that sets every develop
-  section (white balance, tone, tone curve, sharpening, crop) to its
+  section (white balance, tone, tone curve, sharpening, crop, masks) to its
   default. It is disabled when the settings already equal the defaults.
 -->
 <script lang="ts">
