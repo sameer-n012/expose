@@ -16,6 +16,7 @@ pub mod catalog;
 pub mod dialog;
 pub mod editor;
 pub mod export;
+pub mod import;
 pub mod preview;
 
 use tauri::{AppHandle, Manager, Runtime};

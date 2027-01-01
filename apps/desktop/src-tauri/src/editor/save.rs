@@ -609,7 +609,7 @@ fn create_temp(folder: &Path, name: &str) -> Result<(PathBuf, File), CommandErro
 }
 
 /// A random number from the random keys of the standard hash map.
-fn random_u64() -> u64 {
+pub(crate) fn random_u64() -> u64 {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u64(u64::from(std::process::id()));
     hasher.finish()
