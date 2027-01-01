@@ -1051,7 +1051,7 @@ impl Renderer {
             ctx,
             &mut session.region_view,
             image,
-            pipeline,
+            &pipeline,
             session.space,
             request,
         )

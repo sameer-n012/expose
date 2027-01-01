@@ -206,7 +206,9 @@ mod tests {
     // Test code: a failed setup is a test failure.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use expose_core::develop::{NormalizedRect, WhiteBalanceMode};
+    use expose_core::develop::{
+        Mask, MaskAdjustments, MaskShape, NormalizedRect, RadialGradient, WhiteBalanceMode,
+    };
 
     use super::*;
 
@@ -403,6 +405,35 @@ mod tests {
         edited.tone.contrast = 40.0;
         edited.tone.blacks = -30.0;
         assert_eq!(automatic_tone(&base, &SOURCE, &edited).unwrap(), plain);
+    }
+
+    #[test]
+    fn local_masks_do_not_change_the_analysis() {
+        let mask = Mask {
+            id: 1,
+            shapes: vec![MaskShape::Radial(RadialGradient::default())],
+            adjustments: MaskAdjustments {
+                exposure: 3.0,
+                temperature: 80.0,
+                ..MaskAdjustments::default()
+            },
+            ..Mask::default()
+        };
+        let masked = DevelopSettings {
+            masks: vec![mask],
+            ..DevelopSettings::default()
+        };
+        let plain = DevelopSettings::default();
+        let base = ramp(128, 0.05);
+        assert_eq!(
+            automatic_tone(&base, &SOURCE, &masked).unwrap(),
+            automatic_tone(&base, &SOURCE, &plain).unwrap()
+        );
+        let base = uniform(TINTED);
+        assert_eq!(
+            sample(&base, &masked, 0.5, 0.5).unwrap(),
+            sample(&base, &plain, 0.5, 0.5).unwrap()
+        );
     }
 
     #[test]

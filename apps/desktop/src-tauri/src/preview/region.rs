@@ -9,8 +9,9 @@
 //!    the region has no visible border.
 //! 3. The CPU makes the geometry result of the grown region from the
 //!    full-size source ([`Pipeline::develop_region_input`]).
-//! 4. The GPU runs the other stages at the pixel scale 1.0 and the display
-//!    encode ([`RegionView`]).
+//! 4. The GPU runs the other stages at the pixel scale 1.0
+//!    ([`Pipeline::develop_gpu_region`]; it knows the position of the region,
+//!    which the local masks need) and the display encode ([`RegionView`]).
 //! 5. The read-back goes into the body, without the margin.
 //!
 //! # Body
@@ -161,19 +162,29 @@ impl RegionView {
         (self.input.width(), self.input.height())
     }
 
-    /// Uploads `input`, runs `pipeline` (geometry off) and the display
+    /// Uploads `input` (the geometry result of `region` for a source of
+    /// `source_size`), runs the later stages of `pipeline` and the display
     /// encode, and reads the RGBA8 pixels into `dst`.
     async fn render(
         &mut self,
         ctx: &GpuContext,
         pipeline: &Pipeline,
         input: &WorkingImage,
+        source_size: (u32, u32),
+        region: Rect,
         dst: &mut [u8],
     ) -> Result<(), DevelopError> {
         self.input.write_rgba_f32(ctx, input.as_slice()).await?;
         // 1.0: the input has the full resolution.
         let developed = pipeline
-            .develop_gpu(ctx, &self.input, 1.0, &mut self.targets)
+            .develop_gpu_region(
+                ctx,
+                &self.input,
+                source_size,
+                region,
+                1.0,
+                &mut self.targets,
+            )
             .await?;
         self.encoder.encode(ctx, developed).await?;
         self.encoder.read_into(ctx, dst).await
@@ -188,7 +199,7 @@ pub(super) fn render_region(
     ctx: &GpuContext,
     view: &mut Option<RegionView>,
     image: &WorkingImage,
-    mut pipeline: Pipeline,
+    pipeline: &Pipeline,
     space: DisplaySpace,
     request: &RegionRequest,
 ) -> Result<RegionFrame, PreviewError> {
@@ -201,7 +212,7 @@ pub(super) fn render_region(
     };
     let grown = grow_region(output, region, margin);
     let input = pipeline.develop_region_input(image, grown)?;
-    pipeline.set_apply_geometry(false);
+    let source_size = (image.width(), image.height());
 
     let size = (grown.width, grown.height);
     if view.as_ref().is_some_and(|view| view.size() != size) {
@@ -214,7 +225,9 @@ pub(super) fn render_region(
             Some(current) => current,
             None => RegionView::new(ctx, size, space).await?,
         };
-        let result = current.render(ctx, &pipeline, &input, &mut pixels).await;
+        let result = current
+            .render(ctx, pipeline, &input, source_size, grown, &mut pixels)
+            .await;
         // Keep the view only after a success.
         if result.is_ok() {
             *view = Some(current);
@@ -262,7 +275,9 @@ mod tests {
     use std::time::Instant;
 
     use expose_core::buffer::ChannelLayout;
-    use expose_core::develop::NormalizedRect;
+    use expose_core::develop::{
+        LinearGradient, Mask, MaskAdjustments, MaskShape, NormalizedRect, RadialGradient,
+    };
     use expose_develop::SourceInfo;
     use expose_gpu::GpuContextOptions;
 
@@ -350,6 +365,45 @@ mod tests {
         settings
     }
 
+    /// `settings` with a linear and a radial mask.
+    fn masked(mut settings: DevelopSettings) -> DevelopSettings {
+        let mask = |id, shape, exposure, shadows| Mask {
+            id,
+            shapes: vec![shape],
+            adjustments: MaskAdjustments {
+                exposure,
+                shadows,
+                temperature: 30.0,
+                ..MaskAdjustments::default()
+            },
+            ..Mask::default()
+        };
+        settings.masks = vec![
+            mask(
+                1,
+                MaskShape::Linear(LinearGradient {
+                    start: [0.1, 0.2],
+                    end: [0.9, 0.8],
+                    invert: false,
+                }),
+                -1.5,
+                0.0,
+            ),
+            mask(
+                2,
+                MaskShape::Radial(RadialGradient {
+                    center: [0.6, 0.5],
+                    radius: [0.3, 0.1],
+                    angle: 20.0,
+                    ..RadialGradient::default()
+                }),
+                0.8,
+                60.0,
+            ),
+        ];
+        settings
+    }
+
     /// Checks a region frame against the full-size CPU develop.
     fn assert_matches_full_develop(
         image: &WorkingImage,
@@ -386,7 +440,13 @@ mod tests {
             let Some(session) = open(&engine, image.clone(), true) else {
                 return;
             };
-            for settings in [DevelopSettings::default(), sharpened(), all_stages()] {
+            for settings in [
+                DevelopSettings::default(),
+                sharpened(),
+                all_stages(),
+                masked(DevelopSettings::default()),
+                masked(all_stages()),
+            ] {
                 for center in [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0), (0.97, 0.03)] {
                     let frame = render(&engine, session, &settings, center, (150, 90)).unwrap();
                     assert_eq!((frame.region.width, frame.region.height), (150, 90));
@@ -499,15 +559,7 @@ mod tests {
                     size: (2560, 1600),
                 };
                 let started = Instant::now();
-                render_region(
-                    &ctx,
-                    view,
-                    &image,
-                    pipeline.clone(),
-                    DisplaySpace::Srgb,
-                    &request,
-                )
-                .unwrap();
+                render_region(&ctx, view, &image, &pipeline, DisplaySpace::Srgb, &request).unwrap();
                 started.elapsed().as_secs_f64() * 1000.0
             };
             let mut view = None;
