@@ -1,14 +1,14 @@
 # 0037 — Develop: local masks
 
-- **Status:** Proposed (waits for the operator)
-- **Date:** 2026-12-31
-- **Decided by:** Operator (open)
+- **Status:** Accepted
+- **Date:** 2026-12-31 (accepted 2027-01-01)
+- **Decided by:** Operator (saved format, first adjustments), Claude (details)
 
 ## Context
 
 Section 2.7 of `FEATURES.md` has three open P1 items: brush mask, linear gradient mask, and radial gradient mask. A mask limits a set of adjustments to a part of the photo. The design changes the saved develop settings, so it is difficult to change later. No code exists yet.
 
-## Proposed decisions
+## Decisions
 
 ### Saved data
 
@@ -44,7 +44,6 @@ Section 2.7 of `FEATURES.md` has three open P1 items: brush mask, linear gradien
 - Each active mask adds time to each frame. Measure this in step 1.
 - A photo with many strokes has larger settings in the catalog.
 
-## Open (operator)
+## Open
 
-- Are strokes as data, and settings version 2, acceptable?
-- Is the first set of adjustments sufficient?
+- None.
