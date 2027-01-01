@@ -10,7 +10,7 @@ Operator checks in the real webview (2026-10-04/05): loupe view, Grid/Loupe keys
 
 ## In progress
 
-- (none — all agent branches are merged; 2026-12-31)
+- **develop-local-masks** step 1 (crates) and **import-copy-move** (shell and UI), 2027-01-01.
 
 ## Next (suggested order)
 
@@ -50,9 +50,10 @@ Model hint: **S** = easier task (use the sonnet model), **O** = hard task (use t
    - Follow-ups: keep the steps after a restart (catalog schema change; operator decision).
 18. [ ] **develop-before-after-check** (operator) — check in the real webview: `\` (Before), `Y` (Side by side), `Shift+Y` (Split), and the control below the image; with a cropped and straightened photo, both images have the same size and position; drag the divider, and move it with the arrow keys; a slider drag in Split is as smooth as in After; an edit or undo in Before goes back to After; the crop tool shows the normal view, and the mode comes back after it; the mode stays on the next photo; the neutral picker works in Split. After the check, mark "Before/after view" in `FEATURES.md` (ADR 0036).
    - Follow-ups: a selectable before state (history step or snapshot); a horizontal split.
-19. [ ] **develop-local-masks** (O) — brush, linear gradient, and radial gradient masks in Develop (P1). The saved settings format changes. ADR 0037 is Proposed: the operator must approve it before the work starts.
+19. [ ] **develop-local-masks** (O) — brush, linear gradient, and radial gradient masks in Develop (P1). ADR 0037 (accepted by the operator, 2027-01-01). Steps: (1) settings types + gradients in the crates, then the UI; (2) brush; (3) auto-mask edges.
 20. [ ] **library-filmstrip-check** (operator) — check in the real webview: the strip shows the photos of the current library view in all modules; click, `Mod`+click, Shift+click; Develop and the loupe follow the click; Left / Right after a click step one photo; mouse wheel and trackpad scroll; the look with scroll bars that always show; hide and show the strip; speed with a large library. In the Editor, a click changes only the selection when a tab is open; with no tab, the photo opens (the auto-open rule of the Editor). Also check that the arrow keys work in the transform and crop tools again after a click on the canvas. After the check, mark "Filmstrip" in `FEATURES.md`.
-21. [ ] **p1-without-code** — import with copy/move to a managed folder structure (`import_folder` adds in place only); preferences window.
+21. [ ] **import-copy-move** — import with copy or move to a date-based folder structure (P1, ADR 0038): shell job + UI dialog.
+22. [ ] **preferences** — preferences window (P1: cache location, performance, defaults). No code yet; write the ADR first.
 
 ### Follow-ups from editor-gpu (ADR 0012)
 
