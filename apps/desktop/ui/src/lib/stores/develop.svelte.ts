@@ -16,6 +16,10 @@
  *   they add no step.
  * - The before and after view (`compareMode`, `compareSplit`) stays for the
  *   next photo. An edit, undo, redo, or jump leaves the `before` mode.
+ * - Local masks: `maskTool` is the draw mode and `selectedMaskId` the mask that
+ *   the panel and the overlay edit. The draw mode, the crop tool, the neutral
+ *   picker, and the comparison exclude each other. A selection goes away with
+ *   its mask (delete, undo, redo) and at a photo change.
  * - A late answer for an old photo is dropped (generation counter).
  * - The neutral picker and automatic tone ask the shell for values. An answer
  *   is applied to the settings of its arrival time, in one edit. It is dropped
@@ -52,12 +56,36 @@ import {
 } from '../develop/history.svelte';
 import {
   curveLabel,
+  GRADIENT_LABELS,
+  MASK_HANDLE_LABELS,
+  maskAdjustmentLabel,
   resetCurveLabel,
   sharpenLabel,
   SLIDER_LABELS,
   sliderLabel,
   whiteBalanceLabel,
 } from '../develop/historyLabels';
+import type { MaskHandle } from '../develop/maskGeometry';
+import {
+  addMask,
+  DEFAULT_MASK_FEATHER,
+  deleteMask,
+  invertMask,
+  MASK_ADJUSTMENT_DEFAULTS,
+  maskById,
+  masksOf,
+  MAX_MASKS,
+  renameMask,
+  resetMaskAdjustments,
+  setMaskAdjustment,
+  setMaskEnabled,
+  setMaskFeather,
+  setMaskShape,
+  type GradientKind,
+  type GradientShape,
+  type Mask,
+  type MaskAdjustmentKey,
+} from '../develop/masks';
 import { isAtDefaults, resetEverything } from '../develop/resetAll';
 import {
   effectiveWhiteBalance,
@@ -173,6 +201,16 @@ export class DevelopStore {
   wbPicking = $state(false);
   /** True while an automatic tone request runs. */
   autoToneBusy = $state(false);
+  /** The draw mode of the local masks, or null. */
+  maskTool = $state<GradientKind | null>(null);
+  /** The selected mask. It is not saved, and a selection is not a history step. */
+  selectedMaskId = $state<number | null>(null);
+  /** True when the overlay tints the area of the selected mask. It stays for the next photo. */
+  maskAreaShown = $state(false);
+  /** The draw gesture: the document before it, and the id of the new mask (null: no mask yet). */
+  #maskDraw: { readonly base: DevelopDocument; readonly id: number | null } | null = null;
+  /** The history that a pointer gesture on a mask holds, or null. */
+  #maskGesture: DevelopHistory | null = null;
   /** The number of the newest pick request. An older answer is dropped. */
   #pickRequest = 0;
   /** The number of the newest automatic tone request. */
@@ -233,6 +271,7 @@ export class DevelopStore {
       return;
     }
     const generation = ++this.#generation;
+    this.#clearMaskTools();
     // A photo change (or leaving the module) keeps the crop of the old photo.
     this.commitCrop();
     const flushed = this.flush();
@@ -330,6 +369,9 @@ export class DevelopStore {
     if (mode === 'before') {
       this.cancelWbPicker();
     }
+    if (mode !== 'after') {
+      this.#endMaskTool();
+    }
     this.compareMode = mode;
   }
 
@@ -359,6 +401,7 @@ export class DevelopStore {
       return false;
     }
     this.commitCrop();
+    this.#endMaskTool();
     this.#leaveBefore();
     this.wbPicking = true;
     return true;
@@ -476,6 +519,224 @@ export class DevelopStore {
     }
   }
 
+  /** The local masks of the settings, in render order. */
+  get masks(): readonly Mask[] {
+    return this.settings === null ? [] : masksOf(this.settings);
+  }
+
+  /** The mask that the panel and the overlay show, or null. */
+  get selectedMask(): Mask | null {
+    const id = this.selectedMaskId;
+    return id === null || this.settings === null ? null : maskById(this.settings, id);
+  }
+
+  /**
+   * True when the preview shows the mask overlay: a mask is selected or a draw
+   * mode is on, and the preview shows the normal edited photo.
+   */
+  get maskOverlayVisible(): boolean {
+    return (
+      (this.maskTool !== null || this.selectedMask !== null) &&
+      this.frameSize !== null &&
+      !this.cropActive &&
+      !this.wbPicking &&
+      this.compareMode === 'after'
+    );
+  }
+
+  /** The handles need the normal edited photo: ends the other tools and views. */
+  #showMasks(): void {
+    this.commitCrop();
+    this.cancelWbPicker();
+    this.compareMode = 'after';
+  }
+
+  /** Selects a mask (null: none). It ends the draw mode, the crop tool, the picker, and the comparison. */
+  selectMask(id: number | null): void {
+    if (id !== null && (this.settings === null || maskById(this.settings, id) === null)) {
+      return;
+    }
+    this.#endMaskTool();
+    if (id !== null) {
+      this.#showMasks();
+    }
+    this.selectedMaskId = id;
+  }
+
+  /**
+   * Starts a draw mode. It needs the settings, a preview session, and a free
+   * place in the mask list. Returns false when it cannot start.
+   */
+  startMaskTool(kind: GradientKind): boolean {
+    if (this.settings === null || this.frameSize === null) {
+      return false;
+    }
+    if (this.masks.length >= MAX_MASKS) {
+      // The panel shows this reason too, but the keys also work without the panel.
+      this.#toasts.info(`A photo can have at most ${MAX_MASKS} masks.`);
+      return false;
+    }
+    this.selectMask(null);
+    this.#showMasks();
+    this.maskTool = kind;
+    return true;
+  }
+
+  /** Starts a draw mode, or ends it when it is active (the `M` and `Shift+M` keys). */
+  toggleMaskTool(kind: GradientKind): void {
+    if (this.maskTool === kind) {
+      this.cancelMaskTool();
+    } else {
+      this.startMaskTool(kind);
+    }
+  }
+
+  /** Ends the draw mode without a new mask (Escape). A mask that the pointer draws now goes away. */
+  cancelMaskTool(): void {
+    this.cancelMaskDraw();
+    this.maskTool = null;
+  }
+
+  /** Ends the draw mode and keeps a mask that the pointer draws now. */
+  #endMaskTool(): void {
+    this.finishMaskDraw();
+    this.maskTool = null;
+  }
+
+  /** The pointer went down in the draw mode. `drawMask` then gives the shapes. */
+  beginMaskDraw(): void {
+    if (this.maskTool === null || this.settings === null) {
+      return;
+    }
+    this.beginMaskGesture();
+    this.#maskDraw = { base: this.settings, id: null };
+  }
+
+  /** The shape of the drag. The first call adds the mask, and the next ones change it: one history step. */
+  drawMask(shape: GradientShape): void {
+    const draw = this.#maskDraw;
+    const current = this.settings;
+    if (draw === null || current === null) {
+      return;
+    }
+    const label = GRADIENT_LABELS[shape.kind];
+    if (draw.id !== null) {
+      this.#edit(setMaskShape(current, draw.id, shape), label, 'mask:draw');
+      return;
+    }
+    const added = addMask(current, shape);
+    if (added.id !== null) {
+      this.#maskDraw = { base: draw.base, id: added.id };
+      this.#edit(added.doc, label, 'mask:draw');
+      this.selectedMaskId = added.id;
+    }
+  }
+
+  /** The pointer went up. With a new mask, the draw mode ends; after a click it stays. */
+  finishMaskDraw(): void {
+    const draw = this.#maskDraw;
+    this.#maskDraw = null;
+    this.endMaskGesture();
+    if (draw !== null && draw.id !== null) {
+      this.maskTool = null;
+    }
+  }
+
+  /** The pointer gesture was cancelled: removes the mask that it made, with its history step. */
+  cancelMaskDraw(): void {
+    const draw = this.#maskDraw;
+    const current = this.settings;
+    this.#maskDraw = null;
+    if (draw !== null && draw.id !== null && current !== null) {
+      const removed = deleteMask(current, draw.id);
+      // With the old version too, the document equals the one before the
+      // gesture, so the history removes the step.
+      this.#edit({ ...removed, version: draw.base.version }, 'Delete mask', 'mask:draw');
+    }
+    this.endMaskGesture();
+  }
+
+  /** A pointer gesture on a mask starts: its edits are one history step until `endMaskGesture`. */
+  beginMaskGesture(): void {
+    this.endMaskGesture();
+    this.#maskGesture = this.#history;
+    this.#maskGesture?.hold();
+  }
+
+  endMaskGesture(): void {
+    this.#maskGesture?.release();
+    this.#maskGesture = null;
+  }
+
+  /** Sets the shape of a mask after a move of one handle. */
+  setMaskShape(id: number, shape: GradientShape, handle: MaskHandle): void {
+    this.#editMasks((doc) => setMaskShape(doc, id, shape), MASK_HANDLE_LABELS[handle], `mask:${id}:${handle}`);
+  }
+
+  renameMask(id: number, name: string): void {
+    this.#editMasks((doc) => renameMask(doc, id, name), 'Rename mask');
+  }
+
+  setMaskEnabled(id: number, enabled: boolean): void {
+    this.#editMasks((doc) => setMaskEnabled(doc, id, enabled), enabled ? 'Enable mask' : 'Disable mask');
+  }
+
+  invertMask(id: number): void {
+    this.#editMasks((doc) => invertMask(doc, id), 'Invert mask');
+  }
+
+  setMaskFeather(id: number, feather: number): void {
+    this.#editMasks((doc) => setMaskFeather(doc, id, feather), 'Mask feather', `mask:${id}:feather`);
+  }
+
+  resetMaskFeather(id: number): void {
+    this.#editMasks((doc) => setMaskFeather(doc, id, DEFAULT_MASK_FEATHER), 'Reset mask feather');
+  }
+
+  setMaskAdjustment(id: number, key: MaskAdjustmentKey, value: number): void {
+    this.#editMasks((doc) => setMaskAdjustment(doc, id, key, value), maskAdjustmentLabel(key), `mask:${id}:${key}`);
+  }
+
+  resetMaskAdjustment(id: number, key: MaskAdjustmentKey): void {
+    this.#editMasks(
+      (doc) => setMaskAdjustment(doc, id, key, MASK_ADJUSTMENT_DEFAULTS[key]),
+      `Reset ${maskAdjustmentLabel(key).toLowerCase()}`,
+    );
+  }
+
+  resetMaskAdjustments(id: number): void {
+    this.#editMasks((doc) => resetMaskAdjustments(doc, id), 'Reset mask adjustments');
+  }
+
+  deleteMask(id: number): void {
+    this.finishMaskDraw();
+    this.#editMasks((doc) => deleteMask(doc, id), 'Delete mask');
+  }
+
+  /** Deletes the selected mask (the `Delete` and `Backspace` keys). */
+  deleteSelectedMask(): void {
+    if (this.selectedMaskId !== null) {
+      this.deleteMask(this.selectedMaskId);
+    }
+  }
+
+  /** Shows or hides the red tint on the area of the selected mask (the `O` key). */
+  toggleMaskArea(): void {
+    this.maskAreaShown = !this.maskAreaShown;
+  }
+
+  #editMasks(change: (doc: DevelopDocument) => DevelopDocument, label: string, mergeKey: string | null = null): void {
+    if (this.settings !== null) {
+      this.#edit(change(this.settings), label, mergeKey);
+    }
+  }
+
+  /** Ends all mask tools for a photo change. Another photo can have a mask with the same id. */
+  #clearMaskTools(): void {
+    this.#endMaskTool();
+    this.selectedMaskId = null;
+  }
+
   /** Sets all Basic panel values to identity. */
   resetBasic(): void {
     if (this.settings !== null) {
@@ -484,8 +745,8 @@ export class DevelopStore {
   }
 
   /**
-   * Sets every section (white balance, tone, curves, sharpening, crop) to
-   * its default in one edit: one save and one preview render. The crop tool
+   * Sets every section (white balance, tone, curves, sharpening, crop, masks)
+   * to its default in one edit: one save and one preview render. The crop tool
    * stays active, with the full frame. Cancel still restores the crop of
    * the tool start.
    */
@@ -525,6 +786,7 @@ export class DevelopStore {
     if (this.settings === null || this.frameSize === null) {
       return false;
     }
+    this.#endMaskTool();
     this.#cropOnEnter = cropFieldOf(this.settings);
     this.#cropMark = this.#history?.mark() ?? 0;
     this.cancelWbPicker();
@@ -711,6 +973,8 @@ export class DevelopStore {
     }
     this.commitCrop();
     this.cancelWbPicker();
+    // A draw gesture ends here. A draw mode that waits for a drag stays.
+    this.finishMaskDraw();
     const document = move(history);
     if (document !== null) {
       this.#leaveBefore();
@@ -735,6 +999,7 @@ export class DevelopStore {
   /** Saves the edits and frees the session. Call when the view is destroyed. */
   async dispose(): Promise<void> {
     this.#generation++;
+    this.#clearMaskTools();
     this.commitCrop();
     const flushed = this.flush();
     this.#closeSession();
@@ -767,6 +1032,9 @@ export class DevelopStore {
       return false;
     }
     this.settings = next;
+    if (this.selectedMaskId !== null && maskById(next, this.selectedMaskId) === null) {
+      this.selectedMaskId = null;
+    }
     this.#dirty = { photoId, settings: next };
     if (this.#timer !== null) {
       clearTimeout(this.#timer);
