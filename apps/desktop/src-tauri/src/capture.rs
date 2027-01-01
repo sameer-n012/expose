@@ -189,14 +189,22 @@ pub fn read_image_infos(jobs: &[MetadataJob]) -> Result<Vec<MetadataOutcome>, Co
 }
 
 fn read_path(id: PhotoId, path: &std::path::Path) -> MetadataOutcome {
-    let info = expose_raw::read_metadata_path(path)
-        .map(|meta| image_info(&meta))
-        .map_err(|error| format!("cannot read the metadata: {error}"));
     MetadataOutcome {
         id,
         path: path.to_path_buf(),
-        info,
+        info: read_image_info(path),
     }
+}
+
+/// Reads the metadata of one file (no pixel decode).
+///
+/// # Errors
+///
+/// Returns the text of the read error.
+pub fn read_image_info(path: &std::path::Path) -> Result<ImageInfo, String> {
+    expose_raw::read_metadata_path(path)
+        .map(|meta| image_info(&meta))
+        .map_err(|error| format!("cannot read the metadata: {error}"))
 }
 
 /// A valid 1 x 1 PNG with no EXIF, for tests.

@@ -4,6 +4,9 @@
 //! waits in the queue. It sends its `started` event when it begins. A
 //! cancel of a queued job is possible: the job then begins, sees the
 //! cancel before its first photo, and finishes with `cancelled: true`.
+//!
+//! The import jobs ([`crate::import_job`]) use a second manager of this
+//! type, which refuses a job while another job runs.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -63,6 +66,8 @@ struct QueuedJob {
 /// The export queue (Tauri managed state).
 #[derive(Debug)]
 pub struct ExportManager {
+    /// The kind of the jobs, for thread names and messages.
+    kind: &'static str,
     sender: Sender<QueuedJob>,
     jobs: JobMap,
     next_id: AtomicU64,
@@ -76,11 +81,23 @@ impl ExportManager {
     /// Returns the error of the operating system if the thread cannot
     /// start.
     pub fn start() -> std::io::Result<Self> {
+        Self::start_kind("export")
+    }
+
+    /// Starts the worker thread for jobs of a different kind (for example
+    /// the import jobs, which have their own queue).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the operating system if the thread cannot
+    /// start.
+    pub(crate) fn start_kind(kind: &'static str) -> std::io::Result<Self> {
         let (sender, receiver) = channel::<QueuedJob>();
         std::thread::Builder::new()
-            .name("export-worker".into())
-            .spawn(move || worker(&receiver))?;
+            .name(format!("{kind}-worker"))
+            .spawn(move || worker(kind, &receiver))?;
         Ok(Self {
+            kind,
             sender,
             jobs: Arc::default(),
             next_id: AtomicU64::new(1),
@@ -93,9 +110,35 @@ impl ExportManager {
     ///
     /// Returns an `Internal` error if the worker thread stopped.
     pub fn submit(&self, task: JobTask) -> Result<JobId, CommandError> {
+        self.send(task, false)
+    }
+
+    /// Starts a job only if no other job of this manager waits or runs. A
+    /// job no longer counts after its [`JobControl::retire`].
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidInput` if a job waits or runs.
+    /// - `Internal` if the worker thread stopped.
+    pub(crate) fn submit_exclusive(&self, task: JobTask) -> Result<JobId, CommandError> {
+        self.send(task, true)
+    }
+
+    fn send(&self, task: JobTask, exclusive: bool) -> Result<JobId, CommandError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
-        lock(&self.jobs).insert(id, Arc::clone(&cancel));
+        {
+            // The check and the registration use one lock, so two starts at
+            // the same time cannot both pass.
+            let mut jobs = lock(&self.jobs);
+            if exclusive && !jobs.is_empty() {
+                return Err(CommandError::invalid_input(format!(
+                    "an {} job runs already; wait until it is finished or cancel it",
+                    self.kind
+                )));
+            }
+            jobs.insert(id, Arc::clone(&cancel));
+        }
         let control = JobControl {
             id,
             cancel,
@@ -103,7 +146,7 @@ impl ExportManager {
         };
         self.sender.send(QueuedJob { control, task }).map_err(|_| {
             lock(&self.jobs).remove(&id);
-            CommandError::internal("the export worker thread stopped")
+            CommandError::internal(format!("the {} worker thread stopped", self.kind))
         })?;
         Ok(id)
     }
@@ -118,7 +161,7 @@ impl ExportManager {
         let flag = jobs.get(&id).ok_or_else(|| {
             CommandError::new(
                 ErrorKind::NotFound,
-                format!("the export job {id} is not known or is finished"),
+                format!("the {} job {id} is not known or is finished", self.kind),
             )
         })?;
         flag.store(true, Ordering::Release);
@@ -126,12 +169,12 @@ impl ExportManager {
     }
 }
 
-fn worker(receiver: &Receiver<QueuedJob>) {
+fn worker(kind: &'static str, receiver: &Receiver<QueuedJob>) {
     // The loop stops when the manager (the sender) is dropped.
     while let Ok(QueuedJob { control, task }) = receiver.recv() {
         let id = control.id;
         if catch_unwind(AssertUnwindSafe(|| task(&control))).is_err() {
-            tracing::error!(job = id, "an export job panicked");
+            tracing::error!(kind, job = id, "a job panicked");
         }
         control.retire();
     }

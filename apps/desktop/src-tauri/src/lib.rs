@@ -24,6 +24,8 @@
 //!   render thread of the canvas view) and the transport types.
 //! - [`export`]: photo export (the job queue, the worker thread, and the
 //!   events).
+//! - [`import_job`]: import with copy or move (the job, its safety rules,
+//!   and the events).
 //! - [`commands`]: the `#[tauri::command]` wrappers.
 //! - [`error`]: the error type that the UI receives.
 //!
@@ -38,6 +40,7 @@ pub mod commands;
 pub mod editor;
 pub mod error;
 pub mod export;
+pub mod import_job;
 pub mod preview;
 pub mod preview_protocol;
 pub mod scan;
@@ -50,6 +53,7 @@ use tauri::Manager;
 
 use crate::editor::EditorEngine;
 use crate::export::ExportManager;
+use crate::import_job::ImportManager;
 use crate::preview::PreviewEngine;
 use crate::state::CatalogState;
 use crate::thumbnails::{THUMB_DIR_NAME, ThumbnailService, default_workers};
@@ -131,6 +135,16 @@ pub fn run() -> tauri::Result<()> {
                     tracing::error!(%error, "cannot start the export worker thread");
                 }
             }
+            // Without the import worker, `import_start` and `import_cancel`
+            // return an internal error.
+            match ImportManager::start() {
+                Ok(manager) => {
+                    app.manage(manager);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "cannot start the import worker thread");
+                }
+            }
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol(
@@ -176,6 +190,8 @@ pub fn run() -> tauri::Result<()> {
             commands::editor::editor_save,
             commands::export::export_start,
             commands::export::export_cancel,
+            commands::import::import_start,
+            commands::import::import_cancel,
             commands::preview::preview_open,
             commands::preview::preview_open_test_pattern,
             commands::preview::preview_render,
