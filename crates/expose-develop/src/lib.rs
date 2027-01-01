@@ -44,11 +44,14 @@
 //!    then per channel) in a display-like (sRGB) encoding. It is the last
 //!    creative step, because the user draws it against the result of the
 //!    sliders.
-//! 6. **Sharpening** ([`sharpen`]): luminance sharpening of the toned
+//! 6. **Local masks** (`mask.rs`): exposure, white balance, and tone in a
+//!    part of the photo, mask by mask. They come after the tone curve, so
+//!    that they change the result of the global stages.
+//! 7. **Sharpening** ([`sharpen`]): luminance sharpening of the toned
 //!    image. It is after the tone stages, so that it sees the final
 //!    contrast. Its radius is in source pixels and scales with the pixel
 //!    scale of the image.
-//! 7. **Output** (not in this crate): conversion to the display or export
+//! 8. **Output** (not in this crate): conversion to the display or export
 //!    color space, and the clip to `0..=1`.
 //!
 //! Stages that are the identity are skipped. Stages 1 and 2 are fused into
@@ -61,9 +64,11 @@
 //! # One region of the result
 //!
 //! [`Pipeline::develop_region_input`] gives the geometry result for only a
-//! rectangle of the output. Run the later stages on it (geometry off) to
-//! get a part of the full-size result with no full-size develop. When
-//! sharpening is active, include [`SHARPEN_MARGIN`] pixels on each side.
+//! rectangle of the output. Run the later stages on it with
+//! [`Pipeline::develop_region_cpu`] or [`Pipeline::develop_gpu_region`] to
+//! get a part of the full-size result with no full-size develop. These
+//! functions know the position of the region, which the local masks need.
+//! When sharpening is active, include [`SHARPEN_MARGIN`] pixels on each side.
 //!
 //! # Scene-referred values
 //!
@@ -86,7 +91,7 @@
 //!
 //! # Not in this version
 //!
-//! Masks, HSL, color grading, noise reduction, and lens correction.
+//! Brush masks, HSL, color grading, noise reduction, and lens correction.
 //!
 //! # Dependency rules
 //!
@@ -110,6 +115,16 @@ mod error;
 pub mod geometry;
 mod gpu;
 mod gpu_stages;
+#[allow(
+    clippy::many_single_char_names,
+    reason = "gradient math uses the usual one-letter names"
+)]
+mod mask;
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the affine matrix uses the usual one-letter names"
+)]
+mod mask_gpu;
 mod pipeline;
 pub mod preview;
 pub mod sharpen;

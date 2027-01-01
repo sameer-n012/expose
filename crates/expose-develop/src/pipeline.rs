@@ -10,6 +10,7 @@ use crate::curve::CurveTables;
 use crate::error::{DevelopError, DevelopResult};
 use crate::geometry::Geometry;
 use crate::gpu::{DEVELOP_KERNEL, GpuParams};
+use crate::mask::{CompiledMask, MaskPlacement, apply_masks_cpu};
 use crate::sharpen::Sharpener;
 use crate::source::SourceInfo;
 use crate::tone::{ToneLut, ToneMap, lut_delta};
@@ -69,6 +70,11 @@ pub enum Stage {
         /// Active curves: master, red, green, blue.
         active: [bool; 4],
     },
+    /// The adjustments of one local mask. Each active mask is one stage.
+    Mask {
+        /// The ID of the mask in the settings.
+        id: u32,
+    },
     /// Luminance sharpening (see [`crate::sharpen`]). At a small pixel
     /// scale the stage can be a no-op (see [`Sharpener::new`]).
     Sharpen {
@@ -87,19 +93,23 @@ pub enum Stage {
 ///
 /// # Stage groups
 ///
-/// The full develop has three groups, in this order:
+/// The full develop has four groups, in this order:
 ///
 /// 1. Geometry (flip, straighten, crop). It needs the source size, so the
 ///    pipeline keeps the crop settings and makes a [`Geometry`] for each
 ///    size ([`Pipeline::geometry`]).
 /// 2. Tone stages (per pixel): white balance, exposure, tone zones,
 ///    contrast, tone curve.
-/// 3. Sharpening. It needs the pixel scale, so the pipeline makes a
+/// 3. Local masks, in list order. The mask weight depends on the source
+///    position of the pixel, so this group needs the source size and the
+///    geometry. Masks with no effect are not in the pipeline.
+/// 4. Sharpening. It needs the pixel scale, so the pipeline makes a
 ///    [`Sharpener`] for each scale ([`Pipeline::sharpener`]).
 ///
-/// [`Pipeline::develop_cpu`] and [`Pipeline::develop_gpu`] run all three
-/// groups. [`Pipeline::apply_cpu`], [`Pipeline::render_cpu`], and
-/// [`Pipeline::render_gpu`] run the tone stages only.
+/// [`Pipeline::develop_cpu`] and [`Pipeline::develop_gpu`] run all
+/// groups. [`Pipeline::apply_pixel`], [`Pipeline::apply_cpu`],
+/// [`Pipeline::render_cpu`], and [`Pipeline::render_gpu`] run the (global)
+/// tone stages only, without the masks.
 ///
 /// # Geometry switch
 ///
@@ -107,7 +117,9 @@ pub enum Stage {
 /// example, the crop tool shows the full image while the user drags the
 /// frame). Then the full develop, [`Pipeline::output_size`],
 /// [`Pipeline::stages`], and [`Pipeline::is_identity`] ignore the crop
-/// settings.
+/// settings. The input must be the full source in both cases, because the
+/// masks use its size. For a part of the result, use
+/// [`Pipeline::develop_region_cpu`] or [`Pipeline::develop_gpu_region`].
 ///
 /// # Fused stages
 ///
@@ -132,6 +144,8 @@ pub struct Pipeline {
     tone_lut: Option<Box<ToneLut>>,
     curves: Option<CurveTables>,
     gpu_params: Box<GpuParams>,
+    /// The masks that have an effect, in render order.
+    masks: Vec<CompiledMask>,
 }
 
 impl Pipeline {
@@ -207,7 +221,16 @@ impl Pipeline {
             stages.push(Stage::ToneCurve { active: c.active });
         }
 
-        // 6. Sharpening.
+        // 6. Local masks.
+        let mut masks = Vec::new();
+        for mask in &settings.masks {
+            if let Some(mask) = CompiledMask::new(mask)? {
+                stages.push(Stage::Mask { id: mask.id });
+                masks.push(mask);
+            }
+        }
+
+        // 7. Sharpening.
         let sharpening = &settings.sharpening;
         let has_sharpening = sharpening.amount > 0.0;
         if has_sharpening {
@@ -229,6 +252,7 @@ impl Pipeline {
             tone_lut,
             curves,
             gpu_params,
+            masks,
         })
     }
 
@@ -259,7 +283,8 @@ impl Pipeline {
 
     /// Returns `true` when all tone stages are the identity, so
     /// [`Self::apply_cpu`], [`Self::render_cpu`], and [`Self::render_gpu`]
-    /// do not change the image.
+    /// do not change the image. Local masks do not change this value; see
+    /// [`Self::has_masks`].
     pub fn tone_is_identity(&self) -> bool {
         self.matrix.is_none() && self.tone_lut.is_none() && self.curves.is_none()
     }
@@ -274,6 +299,17 @@ impl Pipeline {
     /// Returns `true` when the sharpening amount is more than 0.
     pub fn has_sharpening(&self) -> bool {
         self.has_sharpening
+    }
+
+    /// Returns `true` when at least one local mask has an effect: it is on,
+    /// it has a usable shape, and its adjustments are not all 0.
+    pub fn has_masks(&self) -> bool {
+        !self.masks.is_empty()
+    }
+
+    /// The active masks, in render order.
+    pub(crate) fn masks(&self) -> &[CompiledMask] {
+        &self.masks
     }
 
     /// Turns the geometry group on or off (on by default). See the type
@@ -349,10 +385,10 @@ impl Pipeline {
     /// develop output ([`Self::output_size`] for the size of `image`).
     /// `image` is the full source. Only the region is copied.
     ///
-    /// The result is the input of the later stages for this region: turn the
-    /// geometry off ([`Self::set_apply_geometry`]) and run the full develop
-    /// on it. The tone stages are per pixel, but sharpening reads neighbour
-    /// pixels. Thus, when sharpening is active, `region` must include
+    /// The result is the input of the later stages for this region: give it
+    /// to [`Self::develop_region_cpu`] or [`Self::develop_gpu_region`] with
+    /// the same region and the size of `image`. The tone stages and the masks
+    /// are per pixel, but sharpening reads neighbour pixels. Thus, when sharpening is active, `region` must include
     /// [`SHARPEN_MARGIN`](crate::sharpen::SHARPEN_MARGIN) more pixels on each
     /// side (limited to the output), and the caller must cut them off after
     /// the develop.
@@ -372,8 +408,78 @@ impl Pipeline {
         }
     }
 
+    /// The mask placement of an image that holds the rectangle `region` of
+    /// the develop output for a source of the given size.
+    ///
+    /// # Errors
+    ///
+    /// - [`DevelopError::Core`] with [`CoreError::InvalidRect`] when `region`
+    ///   is empty or not fully inside the output.
+    /// - [`DevelopError::SizeMismatch`] when `image_size` is not the size of
+    ///   `region`.
+    pub(crate) fn region_placement(
+        &self,
+        image_size: (u32, u32),
+        source_size: (u32, u32),
+        region: Rect,
+    ) -> DevelopResult<MaskPlacement> {
+        let (width, height) = self.output_size(source_size.0, source_size.1)?;
+        if region.is_empty() || !Rect::from_size(width, height).contains_rect(&region) {
+            return Err(CoreError::InvalidRect {
+                x: region.x,
+                y: region.y,
+                width: region.width,
+                height: region.height,
+            }
+            .into());
+        }
+        if image_size != (region.width, region.height) {
+            return Err(DevelopError::SizeMismatch {
+                expected: (region.width, region.height),
+                actual: image_size,
+            });
+        }
+        let geometry = self.active_geometry(source_size.0, source_size.1)?;
+        Ok(MaskPlacement::new(
+            source_size,
+            geometry.as_ref(),
+            (region.x, region.y),
+        ))
+    }
+
+    /// Runs the stages after the geometry (tone, masks, sharpening) on the
+    /// CPU for one region of the output. `input` is the result of
+    /// [`Self::develop_region_input`] for the same `region`, and
+    /// `source_size` is the size of the full source. The geometry switch must
+    /// have the same position in both calls.
+    ///
+    /// The result is the same as this area of [`Self::develop_cpu`], except
+    /// for the sharpening near the region edges (see
+    /// [`Self::develop_region_input`]).
+    ///
+    /// # Errors
+    ///
+    /// - [`DevelopError::Core`] with [`CoreError::InvalidRect`] when `region`
+    ///   is empty or not fully inside the output.
+    /// - [`DevelopError::SizeMismatch`] when `input` does not have the size
+    ///   of `region`.
+    /// - The errors of [`Self::develop_cpu`].
+    pub fn develop_region_cpu(
+        &self,
+        mut input: WorkingImage,
+        source_size: (u32, u32),
+        region: Rect,
+        pixel_scale: f32,
+    ) -> DevelopResult<WorkingImage> {
+        let sharpener = self.sharpener(pixel_scale)?;
+        let placement =
+            self.region_placement((input.width(), input.height()), source_size, region)?;
+        self.finish_cpu(&mut input, &placement, sharpener.as_ref())?;
+        Ok(input)
+    }
+
     /// Runs the full develop on the CPU: geometry, then the tone stages,
-    /// then sharpening.
+    /// then the local masks, then sharpening. `image` is the full source.
     ///
     /// `pixel_scale` is the number of output pixels for each
     /// full-resolution source pixel: 1.0 when `image` is the full-size
@@ -393,11 +499,14 @@ impl Pipeline {
         pixel_scale: f32,
     ) -> DevelopResult<WorkingImage> {
         let sharpener = self.sharpener(pixel_scale)?;
-        let mut out = match self.active_geometry(image.width(), image.height())? {
+        let source = (image.width(), image.height());
+        let geometry = self.active_geometry(source.0, source.1)?;
+        let mut out = match &geometry {
             Some(geometry) => geometry.apply_cpu(image)?,
             None => image.clone(),
         };
-        self.finish_cpu(&mut out, sharpener.as_ref())?;
+        let placement = MaskPlacement::new(source, geometry.as_ref(), (0, 0));
+        self.finish_cpu(&mut out, &placement, sharpener.as_ref())?;
         Ok(out)
     }
 
@@ -414,21 +523,26 @@ impl Pipeline {
         pixel_scale: f32,
     ) -> DevelopResult<WorkingImage> {
         let sharpener = self.sharpener(pixel_scale)?;
-        let mut out = match self.active_geometry(image.width(), image.height())? {
+        let source = (image.width(), image.height());
+        let geometry = self.active_geometry(source.0, source.1)?;
+        let mut out = match &geometry {
             Some(geometry) => geometry.apply_cpu(&image)?,
             None => image,
         };
-        self.finish_cpu(&mut out, sharpener.as_ref())?;
+        let placement = MaskPlacement::new(source, geometry.as_ref(), (0, 0));
+        self.finish_cpu(&mut out, &placement, sharpener.as_ref())?;
         Ok(out)
     }
 
-    /// The tone stages and the sharpening of the full CPU develop.
+    /// The stages of the full CPU develop after the geometry.
     fn finish_cpu(
         &self,
         image: &mut WorkingImage,
+        placement: &MaskPlacement,
         sharpener: Option<&Sharpener>,
     ) -> DevelopResult<()> {
         self.apply_cpu(image);
+        apply_masks_cpu(&self.masks, placement, image);
         if let Some(s) = sharpener {
             s.apply_cpu(image)?;
         }
@@ -448,7 +562,8 @@ impl Pipeline {
     }
 
     /// Applies the tone stages to one pixel. This is the CPU reference: the GPU
-    /// kernel does the same arithmetic. Alpha is not changed.
+    /// kernel does the same arithmetic. Alpha is not changed. Local masks are
+    /// not applied, because they need the position of the pixel.
     #[inline]
     pub fn apply_pixel(&self, pixel: Rgba) -> Rgba {
         let mut rgb = [pixel[0], pixel[1], pixel[2]];
@@ -474,10 +589,10 @@ impl Pipeline {
         [rgb[0], rgb[1], rgb[2], pixel[3]]
     }
 
-    /// Applies the tone stages to `image` in place, on the CPU. Geometry and
-    /// sharpening are not applied; use [`Self::develop_cpu`] for all stages.
-    /// When only geometry or sharpening is active, the image does not
-    /// change.
+    /// Applies the tone stages to `image` in place, on the CPU. Geometry,
+    /// local masks, and sharpening are not applied; use
+    /// [`Self::develop_cpu`] for all stages. When no tone stage is active,
+    /// the image does not change.
     ///
     /// The result is deterministic: the same input and settings give the
     /// same bits. The loop is single-threaded, so that it also runs in a
@@ -492,7 +607,7 @@ impl Pipeline {
     }
 
     /// Returns a copy of `image` with the tone stages applied, made on the
-    /// CPU. Geometry and sharpening are not applied; use
+    /// CPU. Geometry, local masks, and sharpening are not applied; use
     /// [`Self::develop_cpu`] for all stages.
     pub fn render_cpu(&self, image: &WorkingImage) -> WorkingImage {
         let mut out = image.clone();
@@ -501,8 +616,8 @@ impl Pipeline {
     }
 
     /// Runs the tone stages (the per-pixel develop kernel) from `input` to
-    /// `output` on the GPU. Geometry and sharpening are not applied; use
-    /// [`Self::develop_gpu`] for all stages.
+    /// `output` on the GPU. Geometry, local masks, and sharpening are not
+    /// applied; use [`Self::develop_gpu`] for all stages.
     ///
     /// The images must have the same size and must be different images.
     /// The function submits the work and does not wait for it.

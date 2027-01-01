@@ -112,6 +112,7 @@ fn stage_order_is_fixed_and_identity_stages_are_skipped() {
             Stage::Contrast { .. } => "contrast",
             Stage::ToneCurve { .. } => "curve",
             Stage::Geometry { .. } => "geometry",
+            Stage::Mask { .. } => "mask",
             Stage::Sharpen { .. } => "sharpen",
         })
         .collect();

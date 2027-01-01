@@ -11,7 +11,8 @@ publish.workspace = true
 expose-core.workspace = true
 expose-gpu.workspace = true
 # Byte view of the GPU parameter block (MIT OR Apache-2.0 OR Zlib).
-bytemuck.workspace = true
+# `min_const_generics`: the mask parameter block has arrays of any length.
+bytemuck = { workspace = true, features = ["min_const_generics"] }
 thiserror.workspace = true
 
 [dev-dependencies]
