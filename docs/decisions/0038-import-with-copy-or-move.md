@@ -29,6 +29,16 @@ Import only adds photos in place. The P1 item "Import with copy/move to a manage
 - A file keeps its name. If a different file has this name, the new file gets a number (`IMG_1-2.jpg`).
 - If the same file is already at the destination, the job makes no second copy. It adds the existing file to the catalog if necessary. In the Move mode, the source file stays, and the job reports it.
 
+### Details from the implementation
+
+- The final name is a hard link to the checked temporary file. A hard link fails if the name exists, but a rename could replace a file. On a volume without hard links (for example exFAT), the job makes the final file with "create new", and copies and checks the data again.
+- In the Move mode, the job also finds catalog files through links, by device and inode. It reads the file status of each catalog photo one time at the start.
+- If the system cannot flush the copy or its folder, the photo is imported, but the source file stays.
+- The name of a missing catalog photo is not free. Otherwise, the new file would get the edits of the missing photo.
+- The job ignores links in the source folder. It never removes a folder, and it never makes the destination folder itself (a volume could be disconnected).
+- The job stops early when the disk is full or read-only, when the source or destination folder is gone, or when the database fails.
+- The date of a file without a capture time is its UTC date.
+
 ### Code
 
 - The shell has the job (`import_start`, `import_cancel`, and progress events through a channel, as in the export). The catalog crate does not change.
@@ -39,7 +49,10 @@ Import only adds photos in place. The P1 item "Import with copy/move to a manage
 - Removed source files do not go to the Trash.
 - Files that the import does not support (sidecar files, videos) stay in the source folder.
 
+- The read-back can come from the system file cache and not from the disk.
+
 ## Open
 
+- A copy does not keep extended attributes (for example Finder tags) or the creation date. After a move, they are lost.
 - Copy or move sidecar files together with the photo.
 - Name templates, duplicate detection for the full catalog, and a second backup copy (P2 and P3 items).

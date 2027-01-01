@@ -28,6 +28,10 @@ Section 2.7 of `FEATURES.md` has three open P1 items: brush mask, linear gradien
 - The GPU calculates gradients per pixel. Brush strokes are drawn into a mask image, which stays in a cache until a stroke or the geometry changes.
 - The CPU path is the reference, and tests compare the GPU with it.
 
+- The weight uses the position in units of the source long edge, so a preview and the full size agree. A linear gradient with two equal points selects nothing.
+- One GPU pass applies as many masks as its 64 KiB parameter block holds: 7 masks with tone sliders, or 32 with only exposure, temperature, and tint.
+- A region render (1:1 zoom) gives the position of the region to the masks (`develop_gpu_region`).
+
 ### Order of the work
 
 1. Settings types, and linear and radial gradients (render, then UI).
@@ -41,7 +45,7 @@ Section 2.7 of `FEATURES.md` has three open P1 items: brush mask, linear gradien
 
 ## Consequences
 
-- Each active mask adds time to each frame. Measure this in step 1.
+- Each active mask adds time to each frame. Measured at 2560 × 1600: about 1 ms for 1 to 4 masks, and 5 to 7 ms for 32 masks.
 - A photo with many strokes has larger settings in the catalog.
 
 ## Open
