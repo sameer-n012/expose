@@ -82,6 +82,8 @@ export class DevelopHistory {
   #lastId = 0;
   /** The merge key and the time of the last edit, while a merge is possible. */
   #open: { readonly key: string; readonly time: number } | null = null;
+  /** True during a pointer gesture: a pause then does not end the merge. */
+  #held = false;
   readonly #now: Clock;
 
   constructor(start: DevelopDocument, now: Clock) {
@@ -125,7 +127,7 @@ export class DevelopHistory {
       mergeKey !== null &&
       open !== null &&
       open.key === mergeKey &&
-      time - open.time < HISTORY_MERGE_MS &&
+      (this.#held || time - open.time < HISTORY_MERGE_MS) &&
       this.#cursor === last &&
       last > 0;
     if (merges) {
@@ -153,6 +155,21 @@ export class DevelopHistory {
   /** The next edit starts a new step. */
   endMerge(): void {
     this.#open = null;
+  }
+
+  /**
+   * Starts a pointer gesture. Until `release`, edits with the same merge key
+   * are one step, also when the pointer rests longer than `HISTORY_MERGE_MS`.
+   */
+  hold(): void {
+    this.#open = null;
+    this.#held = true;
+  }
+
+  /** Ends the gesture. The next edit starts a new step. */
+  release(): void {
+    this.#open = null;
+    this.#held = false;
   }
 
   /** Goes one step back. Returns the document, or null when there is no step. */

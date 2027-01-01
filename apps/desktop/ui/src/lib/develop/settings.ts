@@ -7,6 +7,7 @@
  * this UI does not know) go back to the shell unchanged.
  */
 import { identityCurve, type CurveChannel, type CurvePoint, type ToneCurveSettings } from './curve';
+import type { Mask } from './masks';
 
 /** The ranges of the sliders. Keep them equal to `expose_core::develop::ranges`. `lib/rustConstants.test.ts` checks min and max. */
 export const RANGES = {
@@ -74,6 +75,8 @@ export interface DevelopDocument {
   readonly tone_curve?: Partial<ToneCurveSettings>;
   /** Missing in old documents: every value is then its default. */
   readonly sharpening?: Partial<SharpeningSettings>;
+  /** Missing in old documents: there are then no masks. See `masks.ts`. */
+  readonly masks?: readonly Mask[];
   readonly [key: string]: unknown;
 }
 

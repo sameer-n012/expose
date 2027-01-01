@@ -1,5 +1,7 @@
 /** The names of the history steps (and the control names that they share with the panels). */
 import type { CurveChannel } from './curve';
+import type { MaskHandle } from './maskGeometry';
+import type { GradientKind, MaskAdjustmentKey } from './masks';
 import type { PresetName, SharpenKey, SliderKey } from './settings';
 import { RANGES, SHARPEN_RANGES } from './settings';
 
@@ -56,6 +58,26 @@ export function whiteBalanceLabel(mode: 'as_shot' | 'custom' | PresetName): stri
 
 export function curveLabel(channel: CurveChannel): string {
   return `Tone curve: ${CHANNEL_LABELS[channel]}`;
+}
+
+/** The step that adds a mask (and the name of its button and draw mode). */
+export const GRADIENT_LABELS: Readonly<Record<GradientKind, string>> = {
+  linear: 'Linear gradient',
+  radial: 'Radial gradient',
+};
+
+/** The step of a drag or of the arrow keys on a mask handle. */
+export const MASK_HANDLE_LABELS: Readonly<Record<MaskHandle, string>> = {
+  start: 'Move mask',
+  end: 'Move mask',
+  move: 'Move mask',
+  radiusX: 'Resize mask',
+  radiusY: 'Resize mask',
+  rotate: 'Rotate mask',
+};
+
+export function maskAdjustmentLabel(key: MaskAdjustmentKey): string {
+  return `Mask ${key}`;
 }
 
 export function resetCurveLabel(channel: CurveChannel): string {
